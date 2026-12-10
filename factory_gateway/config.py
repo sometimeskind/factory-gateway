@@ -1,0 +1,75 @@
+"""Settings, from the environment. A bad or missing one stops the process before it polls."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+
+
+class ConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Settings:
+    # The board's MCP endpoint on the private gateway, e.g. https://board-ext.prins.id/mcp.
+    board_url: str
+    # The raw static token; the board holds its SHA-256 (FACTORY_BOARD_GATEWAY_TOKEN_SHA256).
+    board_token: str
+    # The API server, from the variables the kubelet sets in every pod.
+    api_server: str
+    poll_seconds: float = 5.0
+    metrics_port: int = 9090
+    service_account_dir: Path = SERVICE_ACCOUNT_DIR
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> Settings:
+        board_url = _required(env, "FACTORY_GATEWAY_BOARD_URL")
+        parts = urlsplit(board_url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ConfigError("FACTORY_GATEWAY_BOARD_URL must be an https:// URL")
+        token = _required(env, "FACTORY_GATEWAY_BOARD_TOKEN")
+        if len(token) < 32:
+            raise ConfigError("FACTORY_GATEWAY_BOARD_TOKEN is too short to be the gateway's token")
+        host = _required(env, "KUBERNETES_SERVICE_HOST")
+        port = _required(env, "KUBERNETES_SERVICE_PORT")
+        if ":" in host:
+            host = f"[{host}]"
+        return cls(
+            board_url=board_url,
+            board_token=token,
+            api_server=f"https://{host}:{port}",
+            poll_seconds=_number(env, "FACTORY_GATEWAY_POLL_SECONDS", 5.0, 1.0, 300.0),
+            metrics_port=int(_number(env, "FACTORY_GATEWAY_METRICS_PORT", 9090, 1024, 65535)),
+        )
+
+
+def check_service_account(directory: Path) -> None:
+    """The pod's ServiceAccount token and CA: without them there is no API to call."""
+    for name in ("token", "ca.crt"):
+        if not (directory / name).is_file():
+            raise ConfigError(f"{directory / name} is missing: the gateway runs in its pod only")
+
+
+def _required(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "").strip()
+    if not value:
+        raise ConfigError(f"{name} is not set")
+    return value
+
+
+def _number(env: Mapping[str, str], name: str, default: float, low: float, high: float) -> float:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ConfigError(f"{name} is not a number") from None
+    if not low <= value <= high:
+        raise ConfigError(f"{name} must be between {low:g} and {high:g}")
+    return value

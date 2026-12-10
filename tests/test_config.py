@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from factory_gateway.config import ConfigError, Settings, check_service_account
+
+ENV = {
+    "FACTORY_GATEWAY_BOARD_URL": "https://board-ext.prins.id/mcp",
+    "FACTORY_GATEWAY_BOARD_TOKEN": "t" * 43,
+    "KUBERNETES_SERVICE_HOST": "10.96.0.1",
+    "KUBERNETES_SERVICE_PORT": "443",
+}
+
+
+def test_the_settings_and_their_defaults() -> None:
+    settings = Settings.from_env(ENV)
+    assert settings.board_url == "https://board-ext.prins.id/mcp"
+    assert settings.api_server == "https://10.96.0.1:443"
+    assert (settings.poll_seconds, settings.metrics_port) == (5.0, 9090)
+
+
+def test_an_ipv6_api_server_is_bracketed() -> None:
+    settings = Settings.from_env(ENV | {"KUBERNETES_SERVICE_HOST": "fd00:10:96::1"})
+    assert settings.api_server == "https://[fd00:10:96::1]:443"
+
+
+def test_the_poll_and_port_can_be_set() -> None:
+    settings = Settings.from_env(
+        ENV | {"FACTORY_GATEWAY_POLL_SECONDS": "2.5", "FACTORY_GATEWAY_METRICS_PORT": "9100"}
+    )
+    assert (settings.poll_seconds, settings.metrics_port) == (2.5, 9100)
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"FACTORY_GATEWAY_BOARD_URL": ""}, "BOARD_URL is not set"),
+        ({"FACTORY_GATEWAY_BOARD_URL": "http://board-ext.prins.id/mcp"}, "https://"),
+        ({"FACTORY_GATEWAY_BOARD_URL": "board-ext.prins.id"}, "https://"),
+        ({"FACTORY_GATEWAY_BOARD_TOKEN": " "}, "TOKEN is not set"),
+        ({"FACTORY_GATEWAY_BOARD_TOKEN": "short"}, "too short"),
+        ({"KUBERNETES_SERVICE_HOST": ""}, "KUBERNETES_SERVICE_HOST"),
+        ({"FACTORY_GATEWAY_POLL_SECONDS": "0"}, "between 1 and 300"),
+        ({"FACTORY_GATEWAY_POLL_SECONDS": "soon"}, "not a number"),
+        ({"FACTORY_GATEWAY_METRICS_PORT": "80"}, "between 1024 and 65535"),
+    ],
+)
+def test_a_bad_setting_stops_the_gateway(change: dict[str, str], says: str) -> None:
+    with pytest.raises(ConfigError, match=says):
+        Settings.from_env(ENV | change)
+
+
+def test_the_service_account_files_must_be_there(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="token is missing"):
+        check_service_account(tmp_path)
+    (tmp_path / "token").write_text("t")
+    with pytest.raises(ConfigError, match=r"ca\.crt is missing"):
+        check_service_account(tmp_path)
+    (tmp_path / "ca.crt").write_text("c")
+    check_service_account(tmp_path)

@@ -1,0 +1,4 @@
+pydantic==2.14.4
+fastmcp==4.2.6
+httpx==0.29.0
+prometheus-client==0.26.0

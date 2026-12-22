@@ -19,6 +19,29 @@ def test_the_settings_and_their_defaults() -> None:
     assert settings.board_url == "https://board-ext.prins.id/mcp"
     assert settings.api_server == "https://10.96.0.1:443"
     assert (settings.poll_seconds, settings.metrics_port) == (5.0, 9090)
+    assert (settings.mcp_host, settings.mcp_port, settings.token_keep_seconds) == ("", 8000, 5.0)
+
+
+def test_the_runs_mcp_can_be_set() -> None:
+    settings = Settings.from_env(
+        ENV
+        | {
+            "FACTORY_GATEWAY_MCP_HOST": "127.0.0.1",
+            "FACTORY_GATEWAY_MCP_PORT": "8100",
+            "FACTORY_GATEWAY_TOKEN_KEEP_SECONDS": "0",
+        }
+    )
+    assert (settings.mcp_host, settings.mcp_port, settings.token_keep_seconds) == (
+        "127.0.0.1",
+        8100,
+        0.0,
+    )
+
+
+@pytest.mark.parametrize("value", ["31", "-1", "soon"])
+def test_a_kept_answer_is_short(value: str) -> None:
+    with pytest.raises(ConfigError, match="TOKEN_KEEP_SECONDS"):
+        Settings.from_env(ENV | {"FACTORY_GATEWAY_TOKEN_KEEP_SECONDS": value})
 
 
 def test_an_ipv6_api_server_is_bracketed() -> None:

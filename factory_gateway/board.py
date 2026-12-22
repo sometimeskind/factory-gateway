@@ -1,7 +1,8 @@
-"""The board, as the gateway sees it: two MCP tools, as `process:gateway`.
+"""The board, as the gateway sees it: three MCP tools, as `process:gateway`.
 
 `list_runs` hands out the runs the operator asked for and marks each running as it does:
-a run listed once is never listed again. `record_run` records how one ended. The gateway
+a run listed once is never listed again. `record_run` records how one ended. `whose_token`
+says whose token a caller of the gateway's own MCP sent (homelab#3991). The gateway
 reaches the board through the private gateway's hostname, which sets the route header the
 board needs before it accepts a static token (factory-board README, "Callers").
 """
@@ -39,10 +40,32 @@ class Run:
     requested_by: str
 
 
+# What whose_token may answer for a token, as the gateway reads it.
+CLAIMED, ENDED, WRONG_AUDIENCE, UNKNOWN = "claimed", "ended", "refused", "unknown"
+RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+STAGE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+AUDIENCE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
+
+
+@dataclass(frozen=True)
+class TokenAnswer:
+    """The board's answer about one token. `run`, `stage` and `item` are set for a run's
+    gateway token (`claimed` or `ended`); `audience` is `gateway` for those and the other
+    service's name for a token minted for it."""
+
+    status: str
+    audience: str | None = None
+    run: str | None = None
+    stage: str | None = None
+    item: str | None = None
+
+
 class Board(Protocol):
     async def list_runs(self) -> list[Run]: ...
 
     async def record_run(self, item: str, exit_status: int, output: list[str]) -> str: ...
+
+    async def whose_token(self, token: str) -> TokenAnswer: ...
 
 
 class McpBoard:
@@ -71,6 +94,19 @@ class McpBoard:
             "record_run", {"item_id": item, "exit_status": exit_status, "output": output}
         )
         return str(answer.get("status", ""))
+
+    async def whose_token(self, token: str) -> TokenAnswer:
+        """Whose token this is. An answer that can't be read is a BoardError: the caller
+        is then not served. No error raised here carries the token."""
+        try:
+            answer = await self._call("whose_token", {"token": token})
+        except BoardRefused:
+            # The board's own words may quote its input: keep the kind of failure only.
+            raise BoardRefused("whose_token: the board refused the call") from None
+        except BoardError as error:
+            cause = type(error.__cause__).__name__ if error.__cause__ else "no readable answer"
+            raise BoardError(f"whose_token: {cause}") from None
+        return _token_answer(answer)
 
     async def _call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -101,3 +137,27 @@ def _run(each: Any) -> Run | None:
         requested_at=str(entry.get("requested_at", "")),
         requested_by=str(entry.get("requested_by", "")),
     )
+
+
+def _token_answer(answer: dict[str, Any]) -> TokenAnswer:
+    status = answer.get("status")
+    if status == UNKNOWN:
+        return TokenAnswer(UNKNOWN)
+    audience = answer.get("audience")
+    if not isinstance(audience, str) or not AUDIENCE.match(audience):
+        raise BoardError("whose_token answered with no readable audience")
+    if status == WRONG_AUDIENCE and audience != "gateway":
+        return TokenAnswer(WRONG_AUDIENCE, audience)
+    if status not in (CLAIMED, ENDED) or audience != "gateway":
+        raise BoardError("whose_token answered with a status the gateway does not know")
+    run, stage, item = answer.get("run"), answer.get("stage"), answer.get("item")
+    if (
+        not isinstance(run, str)
+        or not RUN_ID.match(run)
+        or not isinstance(stage, str)
+        or not STAGE.match(stage)
+        or not isinstance(item, str)
+        or not ITEM_ID.match(item)
+    ):
+        raise BoardError("whose_token answered with no readable run, stage or item")
+    return TokenAnswer(status, audience, run, stage, item)

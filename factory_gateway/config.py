@@ -24,6 +24,13 @@ class Settings:
     api_server: str
     poll_seconds: float = 5.0
     metrics_port: int = 9090
+    # The MCP for factory runs (homelab#3991). "" binds every address of both families
+    # (uvicorn makes "::" IPv6-only).
+    mcp_host: str = ""
+    mcp_port: int = 8000
+    # How long the HTTP layer keeps a `claimed` answer of the board's; 0 asks every time.
+    # A tool's own check never uses a kept answer.
+    token_keep_seconds: float = 5.0
     service_account_dir: Path = SERVICE_ACCOUNT_DIR
 
     @classmethod
@@ -45,6 +52,9 @@ class Settings:
             api_server=f"https://{host}:{port}",
             poll_seconds=_number(env, "FACTORY_GATEWAY_POLL_SECONDS", 5.0, 1.0, 300.0),
             metrics_port=int(_number(env, "FACTORY_GATEWAY_METRICS_PORT", 9090, 1024, 65535)),
+            mcp_host=env.get("FACTORY_GATEWAY_MCP_HOST", "").strip(),
+            mcp_port=int(_number(env, "FACTORY_GATEWAY_MCP_PORT", 8000, 1024, 65535)),
+            token_keep_seconds=_number(env, "FACTORY_GATEWAY_TOKEN_KEEP_SECONDS", 5.0, 0.0, 30.0),
         )
 
 

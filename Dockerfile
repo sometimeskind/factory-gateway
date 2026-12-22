@@ -15,7 +15,7 @@ WORKDIR /app
 
 # Non-root; the pod also sets runAsNonRoot and a read-only root filesystem.
 USER 65532:65532
-EXPOSE 9090
+EXPOSE 8000 9090
 CMD ["python", "-m", "factory_gateway"]
 
 # Lint, type check and tests, on the Python the image runs.

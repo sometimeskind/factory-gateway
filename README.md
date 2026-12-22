@@ -5,6 +5,10 @@ The homelab's tool gateway (homelab#3241, chunk 1 of homelab#3699). The operator
 the run, makes the API call that the item's typed fields describe, once, and records the
 result on the item. No agent holds its credential, and it runs no `kubectl` binary.
 
+It also serves the factory's runs an MCP that knows which run is calling
+([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). That MCP has one
+tool, `whoami`, and touches nothing on the cluster yet.
+
 ## What it runs
 
 | Verb | The call | RBAC (homelab `kubernetes/gateway-rbac/`) |
@@ -52,6 +56,29 @@ As the board shows them on the item, with at most 20 output lines of 300 charact
 | 1 | The API refused the call (its Status message), or it did not complete (it may have taken effect) | Stays open |
 | 2 | The gateway refused it on its own check; nothing was called | Stays open |
 
+## Run identity
+
+A factory run calls the gateway as itself, on `/mcp` of the MCP port, with the gateway
+token its claim came with as the bearer (`factory-board`'s README, "A run's gateway token").
+
+- **The gateway holds no list of tokens.** It asks the board (`whose_token`, as
+  `process:gateway`) and serves a caller only while the board answers `claimed`: the run's
+  item is open and its claim runs. Its trust in a run ends when the claim does.
+- **Refused:** a token the board does not know, a run's board token (the board answers that
+  it was minted for the board), a gateway token whose claim ended, an empty or oversized
+  bearer, and every token while the board can't be asked or its answer can't be read.
+- **Asked twice.** The HTTP layer checks every request of a session, and keeps a `claimed`
+  answer for `FACTORY_GATEWAY_TOKEN_KEEP_SECONDS` (under the token's SHA-256), so one call
+  is not three questions. Every tool then asks the board again itself, and never uses a
+  kept answer: nothing a tool does rests on an answer older than its own call.
+- **A token is never logged.** A refusal logs `[GATEWAY] token refused audience=<audience>`
+  and counts under the same label: `board` for a token minted for the board, `unknown`,
+  `gateway-ended` (with the run), `empty`, or `unverified` when the board could not be
+  asked. The MCP's listener writes no access log, and a failed `whose_token` keeps only the
+  kind of failure.
+- **`whoami`** answers `{"run", "stage", "item"}` and writes one JSON line,
+  `{"event": "whoami", "run", "stage", "item"}`.
+
 ## The run event
 
 One JSON line per run on stdout, for Loki. homelab's `cluster-actions.log` appender on pilot
@@ -81,6 +108,7 @@ On `:9090/metrics`:
 | `factory_gateway_poll_failures_total` | Failed `list_runs` calls |
 | `factory_gateway_runs_total{verb,outcome}` | Runs taken, by verb and outcome |
 | `factory_gateway_unrecorded_runs` | Runs that ended and that the board has not taken a record of yet |
+| `factory_gateway_tokens_refused_total{audience}` | Bearer tokens the runs' MCP refused, by the token's audience |
 
 ## Settings
 
@@ -90,6 +118,9 @@ On `:9090/metrics`:
 | `FACTORY_GATEWAY_BOARD_TOKEN` | The raw `process:gateway` token; the board holds its SHA-256 (`FACTORY_BOARD_GATEWAY_TOKEN_SHA256`) |
 | `FACTORY_GATEWAY_POLL_SECONDS` | Default 5, from 1 to 300 |
 | `FACTORY_GATEWAY_METRICS_PORT` | Default 9090 |
+| `FACTORY_GATEWAY_MCP_PORT` | The runs' MCP, default 8000 |
+| `FACTORY_GATEWAY_MCP_HOST` | Default empty: every address of both families |
+| `FACTORY_GATEWAY_TOKEN_KEEP_SECONDS` | How long the HTTP layer keeps a `claimed` answer; default 5, from 0 (ask every time) to 30 |
 | `KUBERNETES_SERVICE_HOST`, `_PORT` | Set by the kubelet; the token and CA come from the pod's ServiceAccount mount, read for every call |
 
 A missing or bad setting, or a missing ServiceAccount mount, stops it with status 2 before

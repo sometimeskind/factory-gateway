@@ -1,4 +1,5 @@
-"""`python -m factory_gateway`: poll the board and run what the operator asked for."""
+"""`python -m factory_gateway`: poll the board and run what the operator asked for, and
+serve the factory's runs an MCP that knows which run is calling (homelab#3991)."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import httpx
+import uvicorn
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from prometheus_client import REGISTRY, start_http_server
@@ -19,7 +21,9 @@ from prometheus_client import REGISTRY, start_http_server
 from factory_gateway.board import McpBoard
 from factory_gateway.config import ConfigError, Settings, check_service_account
 from factory_gateway.gateway import Gateway, Metrics
+from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
+from factory_gateway.server import RunTokens, build_server
 
 log = logging.getLogger("factory_gateway")
 
@@ -54,18 +58,46 @@ async def serve(settings: Settings) -> None:
         verify=str(settings.service_account_dir / "ca.crt"),
         timeout=30,
     ) as api:
+        board = McpBoard(board_client)
         gateway = Gateway(
-            McpBoard(board_client),
+            board,
             Kube(api, lambda: token_file.read_text().strip()),
             Metrics(REGISTRY),
         )
-        log.info("[GATEWAY] polling %s every %gs", settings.board_url, settings.poll_seconds)
-        # A tick is never cut short: a run that started is recorded before the process
-        # stops. SIGTERM is waited on between ticks.
-        while not stop.is_set():
-            await gateway.tick()
-            with suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), timeout=settings.poll_seconds)
+        # The runs' MCP, on its own port: nothing but a run's gateway token gets past its
+        # HTTP layer. uvicorn takes SIGTERM for itself while it serves and hands it on when
+        # it has stopped, so its end, however it came, also ends the poll loop.
+        identities = Identities(board, REGISTRY, settings.token_keep_seconds)
+        mcp = build_server(identities, auth=RunTokens(identities))
+        server = uvicorn.Server(
+            uvicorn.Config(
+                mcp.http_app(path="/mcp"),
+                host=settings.mcp_host,
+                port=settings.mcp_port,
+                log_level="warning",
+                # No access log: a request line is not needed, and nothing of a request
+                # should reach the log but what identity.py and the tools write.
+                access_log=False,
+            )
+        )
+        serving = asyncio.create_task(server.serve())
+        serving.add_done_callback(lambda _: stop.set())
+        log.info(
+            "[GATEWAY] polling %s every %gs; the runs' MCP on port %d",
+            settings.board_url,
+            settings.poll_seconds,
+            settings.mcp_port,
+        )
+        try:
+            # A tick is never cut short: a run that started is recorded before the process
+            # stops. SIGTERM is waited on between ticks.
+            while not stop.is_set():
+                await gateway.tick()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(stop.wait(), timeout=settings.poll_seconds)
+        finally:
+            server.should_exit = True
+            await serving
     log.info("[GATEWAY] stopped")
 
 

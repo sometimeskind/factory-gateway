@@ -8,7 +8,7 @@ import httpx
 import pytest
 from prometheus_client import CollectorRegistry
 
-from factory_gateway.board import BoardError, BoardRefused, Run
+from factory_gateway.board import BoardError, BoardRefused, Run, TokenAnswer
 from factory_gateway.gateway import Gateway, Metrics
 from factory_gateway.kube import Kube
 from tests.test_actions import ANNOTATE, CREATE_JOB, RESTART, item
@@ -38,6 +38,9 @@ class FakeBoard:
             raise self.record_fails.pop(0)
         self.records.append((item, exit_status, output))
         return "closed" if exit_status == 0 else "failed"
+
+    async def whose_token(self, token: str) -> TokenAnswer:
+        return TokenAnswer("unknown")
 
 
 class Setup:

@@ -10,7 +10,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
-from factory_gateway.board import BoardError, BoardRefused, McpBoard, Run
+from factory_gateway.board import BoardError, BoardRefused, McpBoard, Run, TokenAnswer
 
 
 def board_server(runs: list[Any], recorded: list[dict[str, Any]]) -> FastMCP[Any]:
@@ -99,3 +99,82 @@ async def test_an_answer_with_no_runs_list_is_an_error() -> None:
 
     with pytest.raises(BoardError, match="no runs list"):
         await mcp_board(server).list_runs()
+
+
+# ---- whose_token ----
+
+SECRET = "s3cret-token-that-must-not-be-quoted-anywhere"
+
+
+def answering(answer: Any) -> McpBoard:
+    server: FastMCP[Any] = FastMCP("board")
+
+    @server.tool
+    async def whose_token(token: str) -> Any:  # pyright: ignore[reportUnusedFunction]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return mcp_board(server)
+
+
+CLAIMED = {
+    "status": "claimed",
+    "audience": "gateway",
+    "run": "20261222-work-01",
+    "item": "abcdefgh",
+    "stage": "work",
+}
+
+
+async def test_whose_token_reads_a_run_s_gateway_token() -> None:
+    assert await answering(CLAIMED).whose_token(SECRET) == TokenAnswer(
+        "claimed", "gateway", "20261222-work-01", "work", "abcdefgh"
+    )
+    assert await answering(CLAIMED | {"status": "ended"}).whose_token(SECRET) == TokenAnswer(
+        "ended", "gateway", "20261222-work-01", "work", "abcdefgh"
+    )
+
+
+async def test_whose_token_reads_the_other_answers() -> None:
+    assert await answering({"status": "unknown"}).whose_token(SECRET) == TokenAnswer("unknown")
+    assert await answering({"status": "refused", "audience": "board"}).whose_token(
+        SECRET
+    ) == TokenAnswer("refused", "board")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"status": "claimed"},
+        {"status": "claimed", "audience": "gateway"},
+        CLAIMED | {"audience": "board"},
+        CLAIMED | {"run": "no spaces"},
+        CLAIMED | {"item": "ABC"},
+        CLAIMED | {"stage": 7},
+        CLAIMED | {"status": "fine"},
+        {"status": "refused", "audience": "gateway"},
+        {"status": "refused", "audience": "Not A Name"},
+        {"status": "refused"},
+    ],
+)
+async def test_an_answer_the_gateway_can_t_read_serves_nobody(answer: dict[str, Any]) -> None:
+    with pytest.raises(BoardError):
+        await answering(answer).whose_token(SECRET)
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    [
+        (ToolError(f"1 validation error: input_value='{SECRET}'"), BoardRefused),
+        (RuntimeError(f"could not send {SECRET}"), BoardError),
+    ],
+)
+async def test_a_failed_whose_token_never_quotes_the_token(
+    failure: Exception, kind: type[BoardError]
+) -> None:
+    with pytest.raises(kind) as raised:
+        await answering(failure).whose_token(SECRET)
+    assert SECRET not in str(raised.value)
+    assert raised.value.__cause__ is None

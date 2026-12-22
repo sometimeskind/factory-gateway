@@ -1,0 +1,147 @@
+"""Whose token a caller sent, as the board says, and what is kept of the answer."""
+
+from __future__ import annotations
+
+import logging
+
+import pytest
+from prometheus_client import CollectorRegistry
+
+from factory_gateway.board import BoardError, Run, TokenAnswer
+from factory_gateway.identity import Identities, RunIdentity, TokenRefused
+
+TOKEN = "gateway-token-of-a-run-0123456789abcdefghij"
+BOARD_TOKEN = "board-token-of-a-run-0123456789abcdefghijkl"
+CLAIMED = TokenAnswer("claimed", "gateway", "20261222-work-01", "work", "abcdefgh")
+ENDED = TokenAnswer("ended", "gateway", "20261222-work-01", "work", "abcdefgh")
+WHO = RunIdentity("20261222-work-01", "work", "abcdefgh")
+
+
+class FakeBoard:
+    def __init__(self) -> None:
+        self.answers: dict[str, TokenAnswer | BoardError] = {}
+        self.asked: list[str] = []
+
+    async def list_runs(self) -> list[Run]:
+        return []
+
+    async def record_run(self, item: str, exit_status: int, output: list[str]) -> str:
+        return ""
+
+    async def whose_token(self, token: str) -> TokenAnswer:
+        self.asked.append(token)
+        answer = self.answers.get(token, TokenAnswer("unknown"))
+        if isinstance(answer, BoardError):
+            raise answer
+        return answer
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def made(keep: float = 5.0) -> tuple[Identities, FakeBoard, Clock, CollectorRegistry]:
+    board, clock, registry = FakeBoard(), Clock(), CollectorRegistry()
+    board.answers[TOKEN] = CLAIMED
+    return Identities(board, registry, keep, clock), board, clock, registry
+
+
+def refused(registry: CollectorRegistry, audience: str) -> float:
+    return (
+        registry.get_sample_value("factory_gateway_tokens_refused_total", {"audience": audience})
+        or 0.0
+    )
+
+
+async def test_a_running_run_s_gateway_token_is_the_run() -> None:
+    identities, board, _, _ = made()
+    assert await identities.of(TOKEN, fresh=True) == WHO
+    assert board.asked == [TOKEN]
+
+
+@pytest.mark.parametrize(
+    ("answer", "audience"),
+    [
+        (TokenAnswer("unknown"), "unknown"),
+        (TokenAnswer("refused", "board"), "board"),
+        (ENDED, "gateway-ended"),
+        (BoardError("whose_token: ConnectError"), "unverified"),
+        # Nothing but a whole `claimed` answer serves a caller.
+        (TokenAnswer("claimed", "gateway", None, "work", "abcdefgh"), "unknown"),
+        (TokenAnswer("surprise"), "unknown"),
+    ],
+)
+async def test_any_other_token_is_refused_and_counted_by_audience(
+    answer: TokenAnswer | BoardError, audience: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    identities, board, _, registry = made()
+    board.answers[BOARD_TOKEN] = answer
+    with caplog.at_level(logging.WARNING), pytest.raises(TokenRefused) as raised:
+        await identities.of(BOARD_TOKEN, fresh=True)
+    assert raised.value.audience == audience
+    assert refused(registry, audience) == 1.0
+    assert f"token refused audience={audience}" in caplog.text
+    # The audience is logged, never the token.
+    assert BOARD_TOKEN not in caplog.text
+
+
+async def test_an_empty_or_oversized_token_is_refused_without_asking() -> None:
+    identities, board, _, registry = made()
+    for token, audience in (("", "empty"), ("x" * 513, "unknown")):
+        with pytest.raises(TokenRefused) as raised:
+            await identities.of(token, fresh=False)
+        assert raised.value.audience == audience
+    assert board.asked == []
+    assert (refused(registry, "empty"), refused(registry, "unknown")) == (1.0, 1.0)
+
+
+async def test_the_http_layer_keeps_a_claimed_answer_for_a_few_seconds() -> None:
+    identities, board, clock, _ = made(keep=5.0)
+    assert await identities.of(TOKEN, fresh=False) == WHO
+    assert await identities.of(TOKEN, fresh=False) == WHO
+    assert board.asked == [TOKEN]
+    clock.now += 5.0
+    assert await identities.of(TOKEN, fresh=False) == WHO
+    assert board.asked == [TOKEN, TOKEN]
+
+
+async def test_a_tool_s_check_never_uses_a_kept_answer() -> None:
+    identities, board, _, _ = made()
+    assert await identities.of(TOKEN, fresh=False) == WHO
+    # The item closed: the next tool call is refused at once, kept answer or not.
+    board.answers[TOKEN] = ENDED
+    with pytest.raises(TokenRefused):
+        await identities.of(TOKEN, fresh=True)
+    # And the refusal dropped what was kept.
+    with pytest.raises(TokenRefused):
+        await identities.of(TOKEN, fresh=False)
+    assert board.asked == [TOKEN, TOKEN, TOKEN]
+
+
+async def test_only_a_claimed_answer_is_kept() -> None:
+    identities, board, _, _ = made()
+    board.answers[BOARD_TOKEN] = TokenAnswer("refused", "board")
+    for _ in range(2):
+        with pytest.raises(TokenRefused):
+            await identities.of(BOARD_TOKEN, fresh=False)
+    assert board.asked == [BOARD_TOKEN, BOARD_TOKEN]
+
+
+async def test_keeping_can_be_turned_off() -> None:
+    identities, board, _, _ = made(keep=0.0)
+    for _ in range(2):
+        assert await identities.of(TOKEN, fresh=False) == WHO
+    assert board.asked == [TOKEN, TOKEN]
+
+
+async def test_the_kept_answers_are_bounded() -> None:
+    identities, board, _, _ = made()
+    for n in range(300):
+        token = f"gateway-token-{n:04d}"
+        board.answers[token] = TokenAnswer("claimed", "gateway", f"run-{n:04d}", "work", "abcdefgh")
+        await identities.of(token, fresh=False)
+    assert len(identities._kept) <= 256  # pyright: ignore[reportPrivateUsage]

@@ -6,8 +6,8 @@ the run, makes the API call that the item's typed fields describe, once, and rec
 result on the item. No agent holds its credential, and it runs no `kubectl` binary.
 
 It also serves the factory's runs an MCP that knows which run is calling
-([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). That MCP has one
-tool, `whoami`, and touches nothing on the cluster yet.
+([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). That MCP has
+two tools, `whoami` and `factory_history`, and touches nothing on the cluster yet.
 
 ## What it runs
 
@@ -78,6 +78,17 @@ token its claim came with as the bearer (`factory-board`'s README, "A run's gate
   kind of failure.
 - **`whoami`** answers `{"run", "stage", "item"}` and writes one JSON line,
   `{"event": "whoami", "run", "stage", "item"}`.
+- **`factory_history`** (homelab#3540) answers an assess run with what the factory did in a
+  window of at most 30 days: its runs' records and its closed items (`factory-board`'s README,
+  "The factory's history"). The gateway passes the run its token names, never one the caller
+  gives, and refuses any other stage; the board checks again that the run holds a live assess
+  claim. The board checks the query too, and its refusal reaches the run as it is. Each call
+  writes one JSON line, `{"event": "factory_history", "run", "stage", "item", "outcome"}`. The
+  outcome is `answered`, with the row counts `claims` and `items` beside it, `refused` (another
+  stage, or the board refused the query or the run) or `failed` (the board could not be asked).
+  Nothing that was asked or read is logged, nor the board's words. A token the board does not
+  accept is logged as any refused token, and arguments that don't fit the tool are FastMCP's
+  own warning.
 
 ## The run event
 

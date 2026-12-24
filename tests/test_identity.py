@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 import pytest
 from prometheus_client import CollectorRegistry
@@ -21,6 +22,8 @@ class FakeBoard:
     def __init__(self) -> None:
         self.answers: dict[str, TokenAnswer | BoardError] = {}
         self.asked: list[str] = []
+        self.history: dict[str, Any] | BoardError = {"claims": [], "items": []}
+        self.history_asked: list[tuple[str, dict[str, Any]]] = []
 
     async def list_runs(self) -> list[Run]:
         return []
@@ -34,6 +37,12 @@ class FakeBoard:
         if isinstance(answer, BoardError):
             raise answer
         return answer
+
+    async def factory_history(self, run: str, query: dict[str, Any]) -> dict[str, Any]:
+        self.history_asked.append((run, query))
+        if isinstance(self.history, BoardError):
+            raise self.history
+        return self.history
 
 
 class Clock:

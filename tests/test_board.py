@@ -178,3 +178,43 @@ async def test_a_failed_whose_token_never_quotes_the_token(
         await answering(failure).whose_token(SECRET)
     assert SECRET not in str(raised.value)
     assert raised.value.__cause__ is None
+
+
+# ---- factory_history ----
+
+
+def with_history(answer: Any) -> tuple[McpBoard, list[dict[str, Any]]]:
+    server: FastMCP[Any] = FastMCP("board")
+    asked: list[dict[str, Any]] = []
+
+    @server.tool
+    async def factory_history(  # pyright: ignore[reportUnusedFunction]
+        run: str, since: str, issue: int | None = None
+    ) -> Any:
+        asked.append({"run": run, "since": since, "issue": issue})
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return mcp_board(server), asked
+
+
+async def test_the_history_is_asked_for_the_run_whatever_the_query_holds() -> None:
+    answer: dict[str, Any] = {"claims": [], "claims_more": False, "items": [], "items_more": False}
+    board, asked = with_history(answer)
+    query = {"since": "2026-12-20T00:00:00+00:00", "issue": 101, "run": "20261222-assess-09"}
+    assert await board.factory_history("20261222-assess-01", query) == answer
+    assert asked == [{"run": "20261222-assess-01", "since": query["since"], "issue": 101}]
+
+
+@pytest.mark.parametrize("answer", [{}, {"claims": []}, {"claims": {}, "items": []}])
+async def test_a_history_the_gateway_can_t_read_is_an_error(answer: dict[str, Any]) -> None:
+    board, _ = with_history(answer)
+    with pytest.raises(BoardError, match="no claims or items list"):
+        await board.factory_history("20261222-assess-01", {"since": "2026-12-20"})
+
+
+async def test_the_board_s_refusal_of_a_query_keeps_its_words() -> None:
+    board, _ = with_history(ToolError("the window is at most 30 days"))
+    with pytest.raises(BoardRefused, match="at most 30 days"):
+        await board.factory_history("20261222-assess-01", {"since": "2026-12-20"})

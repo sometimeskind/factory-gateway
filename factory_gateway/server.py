@@ -95,6 +95,12 @@ def build_server(
         )
         return {"run": who.run, "stage": who.stage, "item": who.item}
 
+    def history_event(who: RunIdentity, outcome: str, **rows: int) -> None:
+        """One line per call by a run the board knows: who asked, how it ended and how many
+        rows came back. Never what was asked, what was read or what the board said."""
+        line = {"event": "factory_history", "run": who.run, "stage": who.stage, "item": who.item}
+        events.info(json.dumps(line | {"outcome": outcome} | rows))
+
     @mcp.tool(annotations={"readOnlyHint": True})
     async def factory_history(  # pyright: ignore[reportUnusedFunction]
         since: Annotated[Text, Field(description="the window's start, ISO 8601 with UTC offset")],
@@ -127,6 +133,7 @@ def build_server(
         narrow the window or the filters before you count anything."""
         who = await caller()
         if who.stage != HISTORY_STAGE:
+            history_event(who, "refused")
             raise ToolError(f"factory_history is for an {HISTORY_STAGE} run, not a {who.stage} one")
         asked = {
             "since": since,
@@ -142,23 +149,14 @@ def build_server(
             answer = await board.factory_history(who.run, query)
         except BoardRefused as refusal:
             # The board's own words: they name the rule the query broke.
+            history_event(who, "refused")
             raise ToolError(str(refusal)) from None
         except BoardError as error:
-            log.warning("[GATEWAY] the board could not be asked for the history: %s", error)
+            cause = type(error.__cause__).__name__ if error.__cause__ else "no readable answer"
+            log.warning("[GATEWAY] the board could not be asked for the history: %s", cause)
+            history_event(who, "failed")
             raise ToolError("the board could not be asked: try again") from None
-        # Who read how much, and nothing of what was read or asked.
-        events.info(
-            json.dumps(
-                {
-                    "event": "factory_history",
-                    "run": who.run,
-                    "stage": who.stage,
-                    "item": who.item,
-                    "claims": len(answer["claims"]),
-                    "items": len(answer["items"]),
-                }
-            )
-        )
+        history_event(who, "answered", claims=len(answer["claims"]), items=len(answer["items"]))
         return answer
 
     return mcp

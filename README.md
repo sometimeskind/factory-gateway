@@ -82,9 +82,13 @@ token its claim came with as the bearer (`factory-board`'s README, "A run's gate
   window of at most 30 days: its runs' records and its closed items (`factory-board`'s README,
   "The factory's history"). The gateway passes the run its token names, never one the caller
   gives, and refuses any other stage; the board checks again that the run holds a live assess
-  claim. The board checks the query too, and its refusal reaches the run as it is. Each answer
-  writes one JSON line, `{"event": "factory_history", "run", "stage", "item", "claims",
-  "items"}`: the last two are row counts, and nothing that was read or asked is logged.
+  claim. The board checks the query too, and its refusal reaches the run as it is. Each call
+  writes one JSON line, `{"event": "factory_history", "run", "stage", "item", "outcome"}`. The
+  outcome is `answered`, with the row counts `claims` and `items` beside it, `refused` (another
+  stage, or the board refused the query or the run) or `failed` (the board could not be asked).
+  Nothing that was asked or read is logged, nor the board's words. A token the board does not
+  accept is logged as any refused token, and arguments that don't fit the tool are FastMCP's
+  own warning.
 
 ## The run event
 

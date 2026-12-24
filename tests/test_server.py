@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 import httpx
@@ -169,6 +169,12 @@ HISTORY: dict[str, Any] = {
     "items": [{"id": "bcdefghi", "result": {"summary": "the press was oiled"}}] * 2,
     "items_more": True,
 }
+ASKED_BY = {
+    "event": "factory_history",
+    "run": "20261222-assess-01",
+    "stage": "assess",
+    "item": "hgfedcba",
+}
 
 
 def history_server(answer: TokenAnswer = ASSESS) -> tuple[Any, FakeBoard]:
@@ -179,23 +185,36 @@ def history_server(answer: TokenAnswer = ASSESS) -> tuple[Any, FakeBoard]:
     return build_server(identities, board, bearer=lambda: TOKEN), board
 
 
+@contextmanager
+def every_log_line(caplog: pytest.LogCaptureFixture) -> Generator[None]:
+    """FastMCP's lines too: its logger does not propagate, so caplog misses them."""
+    fastmcp_log = logging.getLogger("fastmcp")
+    fastmcp_log.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO):
+            yield
+    finally:
+        fastmcp_log.removeHandler(caplog.handler)
+
+
+def history_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    return [
+        json.loads(record.getMessage())
+        for record in caplog.records
+        if record.name == "factory_gateway.events"
+    ]
+
+
 async def test_an_assess_run_reads_the_history_as_itself(caplog: pytest.LogCaptureFixture) -> None:
     server, board = history_server()
     asked = {"since": SINCE, "repo": "example/widgets", "issue": 101, "kind": "review"}
     async with Client(server) as client:
-        with caplog.at_level(logging.INFO, logger="factory_gateway.events"):
+        with every_log_line(caplog):
             result = await client.call_tool("factory_history", asked)
     assert result.structured_content == HISTORY
     # The run is the token's, and a filter left out is not sent.
     assert board.history_asked == [("20261222-assess-01", asked)]
-    assert json.loads(caplog.records[-1].getMessage()) == {
-        "event": "factory_history",
-        "run": "20261222-assess-01",
-        "stage": "assess",
-        "item": "hgfedcba",
-        "claims": 1,
-        "items": 2,
-    }
+    assert history_events(caplog) == [ASKED_BY | {"outcome": "answered", "claims": 1, "items": 2}]
     assert "oiled" not in caplog.text
     assert "example/widgets" not in caplog.text
 
@@ -209,26 +228,57 @@ async def test_a_caller_can_t_name_another_run() -> None:
 
 
 @pytest.mark.parametrize("answer", [CLAIMED, ENDED, TokenAnswer("refused", "board")])
-async def test_no_other_caller_reads_the_history(answer: TokenAnswer) -> None:
-    """A run of another stage, a run whose claim ended, a token minted for the board."""
+async def test_no_other_caller_reads_the_history(
+    answer: TokenAnswer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A run of another stage, a run whose claim ended, a token minted for the board. The
+    first is a call by a run the board knows, so it is logged as one; the other two are
+    refused tokens, which identity.py logs."""
     server, board = history_server(answer)
     async with Client(server) as client:
-        with pytest.raises(ToolError, match=r"for an assess run|not a running run's"):
+        with (
+            every_log_line(caplog),
+            pytest.raises(ToolError, match=r"for an assess run|not a running run's"),
+        ):
             await client.call_tool("factory_history", {"since": SINCE})
     assert board.history_asked == []
+    who = {"run": "20261222-work-01", "stage": "work", "item": "abcdefgh"}
+    refused = {"event": "factory_history", **who, "outcome": "refused"}
+    assert history_events(caplog) == ([refused] if answer is CLAIMED else [])
+    assert ("token refused" in caplog.text) is (answer is not CLAIMED)
+    assert SINCE not in caplog.text
 
 
 @pytest.mark.parametrize(
-    ("failure", "told"),
+    ("failure", "told", "outcome"),
     [
-        (BoardRefused("factory_history: the window is at most 30 days"), "at most 30 days"),
-        (BoardError("factory_history: ConnectError: no route"), "could not be asked: try again"),
+        (BoardRefused("factory_history: at most 30 days"), "at most 30 days", "refused"),
+        (BoardError("factory_history: no route"), "could not be asked: try again", "failed"),
     ],
 )
-async def test_a_failed_read_says_what_the_run_can_do(failure: BoardError, told: str) -> None:
+async def test_a_failed_read_says_what_the_run_can_do_and_is_logged_without_its_content(
+    failure: BoardError, told: str, outcome: str, caplog: pytest.LogCaptureFixture
+) -> None:
     server, board = history_server()
     board.history = failure
     async with Client(server) as client:
-        with pytest.raises(ToolError, match=told) as raised:
-            await client.call_tool("factory_history", {"since": SINCE})
+        with every_log_line(caplog), pytest.raises(ToolError, match=told) as raised:
+            await client.call_tool("factory_history", {"since": SINCE, "repo": "example/widgets"})
     assert "no route" not in str(raised.value)
+    assert history_events(caplog) == [ASKED_BY | {"outcome": outcome}]
+    # FastMCP logs the failed call by the tool's name: the capture holds its line too.
+    assert "Error calling tool 'factory_history'" in caplog.text
+    for content in (SINCE, "example/widgets", "30 days", "no route"):
+        assert content not in caplog.text
+
+
+async def test_arguments_that_do_not_fit_are_not_quoted_in_a_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    server, board = history_server()
+    async with Client(server) as client:
+        with every_log_line(caplog), pytest.raises(ToolError):
+            await client.call_tool("factory_history", {"since": SINCE, "issue": "the-widget-press"})
+    assert board.history_asked == []
+    assert "Invalid arguments for tool 'factory_history'" in caplog.text
+    assert "the-widget-press" not in caplog.text

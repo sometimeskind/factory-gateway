@@ -14,7 +14,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from prometheus_client import CollectorRegistry
 
-from factory_gateway.board import TokenAnswer
+from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
 from factory_gateway.identity import Identities
 from factory_gateway.server import RunTokens, build_server
 from tests.test_identity import BOARD_TOKEN, CLAIMED, ENDED, TOKEN, FakeBoard
@@ -49,7 +49,7 @@ async def served(keep: float = 5.0) -> AsyncGenerator[tuple[httpx.AsyncClient, F
     board.answers[TOKEN] = CLAIMED
     board.answers[BOARD_TOKEN] = TokenAnswer("refused", "board")
     identities = Identities(board, CollectorRegistry(), keep)
-    asgi = build_server(identities, auth=RunTokens(identities)).http_app(path="/mcp")
+    asgi = build_server(identities, board, auth=RunTokens(identities)).http_app(path="/mcp")
     async with (
         asgi.router.lifespan_context(asgi),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=asgi), base_url=BASE) as client,
@@ -140,17 +140,95 @@ async def test_the_token_is_refused_once_the_claim_has_ended() -> None:
 async def test_the_tool_checks_for_itself_whatever_the_http_layer_let_through() -> None:
     board = FakeBoard()
     identities = Identities(board, CollectorRegistry())
-    server = build_server(identities, bearer=lambda: BOARD_TOKEN)
+    server = build_server(identities, board, bearer=lambda: BOARD_TOKEN)
     async with Client(server) as client:
         with pytest.raises(ToolError, match="not a running run's gateway token"):
             await client.call_tool("whoami", {})
-    server = build_server(identities, bearer=lambda: None)
+    server = build_server(identities, board, bearer=lambda: None)
     async with Client(server) as client:
         with pytest.raises(ToolError, match="not signed in"):
             await client.call_tool("whoami", {})
 
 
-async def test_whoami_is_the_only_tool() -> None:
-    server = build_server(Identities(FakeBoard(), CollectorRegistry()))
+async def test_the_tools_are_whoami_and_the_history_and_both_only_read() -> None:
+    board = FakeBoard()
+    server = build_server(Identities(board, CollectorRegistry()), board)
     async with Client(server) as client:
-        assert [tool.name for tool in await client.list_tools()] == ["whoami"]
+        tools = await client.list_tools()
+    assert {tool.name for tool in tools} == {"whoami", "factory_history"}
+    assert all(tool.annotations and tool.annotations.read_only_hint for tool in tools)
+
+
+# ---- factory_history ----
+
+ASSESS = TokenAnswer("claimed", "gateway", "20261222-assess-01", "assess", "hgfedcba")
+SINCE = "2026-12-20T00:00:00+00:00"
+HISTORY: dict[str, Any] = {
+    "claims": [{"run": "20261221-work-03", "record": {"outcome": "closed"}}],
+    "claims_more": False,
+    "items": [{"id": "bcdefghi", "result": {"summary": "the press was oiled"}}] * 2,
+    "items_more": True,
+}
+
+
+def history_server(answer: TokenAnswer = ASSESS) -> tuple[Any, FakeBoard]:
+    board = FakeBoard()
+    board.answers[TOKEN] = answer
+    board.history = HISTORY
+    identities = Identities(board, CollectorRegistry())
+    return build_server(identities, board, bearer=lambda: TOKEN), board
+
+
+async def test_an_assess_run_reads_the_history_as_itself(caplog: pytest.LogCaptureFixture) -> None:
+    server, board = history_server()
+    asked = {"since": SINCE, "repo": "example/widgets", "issue": 101, "kind": "review"}
+    async with Client(server) as client:
+        with caplog.at_level(logging.INFO, logger="factory_gateway.events"):
+            result = await client.call_tool("factory_history", asked)
+    assert result.structured_content == HISTORY
+    # The run is the token's, and a filter left out is not sent.
+    assert board.history_asked == [("20261222-assess-01", asked)]
+    assert json.loads(caplog.records[-1].getMessage()) == {
+        "event": "factory_history",
+        "run": "20261222-assess-01",
+        "stage": "assess",
+        "item": "hgfedcba",
+        "claims": 1,
+        "items": 2,
+    }
+    assert "oiled" not in caplog.text
+    assert "example/widgets" not in caplog.text
+
+
+async def test_a_caller_can_t_name_another_run() -> None:
+    server, board = history_server()
+    async with Client(server) as client:
+        with pytest.raises(ToolError):
+            await client.call_tool("factory_history", {"since": SINCE, "run": "20261222-assess-09"})
+    assert board.history_asked == []
+
+
+@pytest.mark.parametrize("answer", [CLAIMED, ENDED, TokenAnswer("refused", "board")])
+async def test_no_other_caller_reads_the_history(answer: TokenAnswer) -> None:
+    """A run of another stage, a run whose claim ended, a token minted for the board."""
+    server, board = history_server(answer)
+    async with Client(server) as client:
+        with pytest.raises(ToolError, match=r"for an assess run|not a running run's"):
+            await client.call_tool("factory_history", {"since": SINCE})
+    assert board.history_asked == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "told"),
+    [
+        (BoardRefused("factory_history: the window is at most 30 days"), "at most 30 days"),
+        (BoardError("factory_history: ConnectError: no route"), "could not be asked: try again"),
+    ],
+)
+async def test_a_failed_read_says_what_the_run_can_do(failure: BoardError, told: str) -> None:
+    server, board = history_server()
+    board.history = failure
+    async with Client(server) as client:
+        with pytest.raises(ToolError, match=told) as raised:
+            await client.call_tool("factory_history", {"since": SINCE})
+    assert "no route" not in str(raised.value)

@@ -1,8 +1,9 @@
-"""The board, as the gateway sees it: three MCP tools, as `process:gateway`.
+"""The board, as the gateway sees it: four MCP tools, as `process:gateway`.
 
 `list_runs` hands out the runs the operator asked for and marks each running as it does:
 a run listed once is never listed again. `record_run` records how one ended. `whose_token`
-says whose token a caller of the gateway's own MCP sent (homelab#3991). The gateway
+says whose token a caller of the gateway's own MCP sent (homelab#3991).
+`factory_history` reads the factory's history for an assess run (homelab#3540). The gateway
 reaches the board through the private gateway's hostname, which sets the route header the
 board needs before it accepts a static token (factory-board README, "Callers").
 """
@@ -67,6 +68,8 @@ class Board(Protocol):
 
     async def whose_token(self, token: str) -> TokenAnswer: ...
 
+    async def factory_history(self, run: str, query: dict[str, Any]) -> dict[str, Any]: ...
+
 
 class McpBoard:
     """One MCP session per call: the gateway polls every few seconds, and a session kept
@@ -107,6 +110,15 @@ class McpBoard:
             cause = type(error.__cause__).__name__ if error.__cause__ else "no readable answer"
             raise BoardError(f"whose_token: {cause}") from None
         return _token_answer(answer)
+
+    async def factory_history(self, run: str, query: dict[str, Any]) -> dict[str, Any]:
+        """The claims and closed items of a window, as the board answers them. The board
+        checks the query, and that `run` holds a live assess claim; `run` always wins over
+        anything in the query."""
+        answer = await self._call("factory_history", query | {"run": run})
+        if not isinstance(answer.get("claims"), list) or not isinstance(answer.get("items"), list):
+            raise BoardError("factory_history answered with no claims or items list")
+        return answer
 
     async def _call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:

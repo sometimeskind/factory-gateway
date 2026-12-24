@@ -68,7 +68,7 @@ async def serve(settings: Settings) -> None:
         # HTTP layer. uvicorn takes SIGTERM for itself while it serves and hands it on when
         # it has stopped, so its end, however it came, also ends the poll loop.
         identities = Identities(board, REGISTRY, settings.token_keep_seconds)
-        mcp = build_server(identities, auth=RunTokens(identities))
+        mcp = build_server(identities, board, auth=RunTokens(identities))
         server = uvicorn.Server(
             uvicorn.Config(
                 mcp.http_app(path="/mcp"),

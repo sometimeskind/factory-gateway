@@ -42,6 +42,9 @@ class FakeBoard:
     async def whose_token(self, token: str) -> TokenAnswer:
         return TokenAnswer("unknown")
 
+    async def factory_history(self, run: str, query: dict[str, Any]) -> dict[str, Any]:
+        raise AssertionError("the executor never reads the history")
+
 
 class Setup:
     def __init__(self, *responses: httpx.Response | Exception) -> None:

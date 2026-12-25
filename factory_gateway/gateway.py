@@ -24,7 +24,7 @@ from typing import Any
 
 from prometheus_client import CollectorRegistry, Counter, Gauge
 
-from factory_gateway.actions import VERBS, Refused, parse
+from factory_gateway.actions import VERBS, Action, Refused, parse
 from factory_gateway.board import Board, BoardError, BoardRefused, Run
 from factory_gateway.kube import ApiError, Kube
 
@@ -104,16 +104,8 @@ class Gateway:
             status, lines = REFUSED, [refused.reason]
         else:
             verb, namespace, target = action.verb, action.namespace, action.target
-            try:
-                status, lines = OK, [await self._kube.execute(action)]
-            except ApiError as error:
-                status, lines = FAILED, [error.line]
-            except Exception as error:
-                status = FAILED
-                lines = [
-                    f"the API call did not complete ({type(error).__name__}): "
-                    "it may have taken effect, so check before asking again"
-                ]
+            status, line = await execute(self._kube, action)
+            lines = [line]
         self._metrics.runs.labels(verb=verb or "unknown", outcome=OUTCOMES[status]).inc()
         record = Record(run.item, status, [_line(each) for each in lines])
         recorded = await self._send(record)
@@ -162,6 +154,20 @@ class Gateway:
         for record in list(self._owed.values()):
             if await self._send(record):
                 events.info(json.dumps({"event": "recorded", "item": record.item}))
+
+
+async def execute(kube: Kube, action: Action) -> tuple[int, str]:
+    """Make the action's call, once: its exit status, and the one line that says how it went.
+    A granted call of a run (server.py) is made here too."""
+    try:
+        return OK, _line(await kube.execute(action))
+    except ApiError as error:
+        return FAILED, _line(error.line)
+    except Exception as error:
+        return FAILED, (
+            f"the API call did not complete ({type(error).__name__}): "
+            "it may have taken effect, so check before asking again"
+        )
 
 
 def _raw_verb(fields: Any) -> str | None:

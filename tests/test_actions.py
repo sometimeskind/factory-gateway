@@ -10,8 +10,10 @@ from factory_gateway.actions import (
     CreateJob,
     Refused,
     RolloutRestart,
+    called,
     parse,
     requested,
+    target_of,
 )
 
 RESTART: dict[str, Any] = {
@@ -175,6 +177,17 @@ def test_a_target_names_the_same_action_as_an_item(
     capability: str, target: str, action: dict[str, Any]
 ) -> None:
     assert requested(capability, target) == parse(item(action))
+    # And back: a grant's target is found again from an action tool's arguments.
+    arguments = {name: value for name, value in action.items() if name != "verb"}
+    assert called(capability, arguments) == requested(capability, target)
+    assert target_of(capability, called(capability, arguments)) == target
+
+
+def test_a_tool_s_argument_can_t_hold_another_part_of_the_target() -> None:
+    with pytest.raises(Refused, match="fails the gateway's check"):
+        called("annotate", {"namespace": "argocd", "application": "widgets/hard"})
+    with pytest.raises(Refused, match="fails the gateway's check"):
+        called("rollout-restart", {"namespace": "widgets", "resource": "deployment/press"})
 
 
 @pytest.mark.parametrize("capability", ["delete", "scale", "rollout restart", ""])

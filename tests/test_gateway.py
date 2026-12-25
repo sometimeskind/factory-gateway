@@ -11,6 +11,7 @@ from prometheus_client import CollectorRegistry
 from factory_gateway.board import BoardError, BoardRefused, Run, TokenAnswer
 from factory_gateway.gateway import Gateway, Metrics
 from factory_gateway.kube import Kube
+from factory_gateway.store import Grant
 from tests.test_actions import ANNOTATE, CREATE_JOB, RESTART, item
 from tests.test_kube import CRONJOB
 
@@ -47,6 +48,12 @@ class FakeBoard:
 
     async def record_refusal(self, run: str, capability: str, reason: str, target: str) -> bool:
         raise AssertionError("the executor records a refused run with record_run")
+
+    async def record_grant(self, grant: Grant) -> str:
+        raise AssertionError("the executor makes no grant")
+
+    async def list_revokes(self) -> list[str]:
+        raise AssertionError("the operator's run needs no grant")
 
 
 class Setup:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,8 @@ class Settings:
     board_token: str
     # The API server, from the variables the kubelet sets in every pod.
     api_server: str
+    # Where the grants and the events are kept (store.py): a volume that outlives the pod.
+    store_dir: Path
     poll_seconds: float = 5.0
     metrics_port: int = 9090
     # The MCP for factory runs (homelab#3991). "" binds every address of both families
@@ -46,10 +49,14 @@ class Settings:
         port = _required(env, "KUBERNETES_SERVICE_PORT")
         if ":" in host:
             host = f"[{host}]"
+        store_dir = Path(_required(env, "FACTORY_GATEWAY_STORE_DIR"))
+        if not store_dir.is_absolute():
+            raise ConfigError("FACTORY_GATEWAY_STORE_DIR must be an absolute path")
         return cls(
             board_url=board_url,
             board_token=token,
             api_server=f"https://{host}:{port}",
+            store_dir=store_dir,
             poll_seconds=_number(env, "FACTORY_GATEWAY_POLL_SECONDS", 5.0, 1.0, 300.0),
             metrics_port=int(_number(env, "FACTORY_GATEWAY_METRICS_PORT", 9090, 1024, 65535)),
             mcp_host=env.get("FACTORY_GATEWAY_MCP_HOST", "").strip(),
@@ -63,6 +70,17 @@ def check_service_account(directory: Path) -> None:
     for name in ("token", "ca.crt"):
         if not (directory / name).is_file():
             raise ConfigError(f"{directory / name} is missing: the gateway runs in its pod only")
+
+
+def check_store(directory: Path) -> None:
+    """The store's directory is there and takes a file."""
+    try:
+        with tempfile.TemporaryFile(dir=directory):
+            pass
+    except OSError as error:
+        raise ConfigError(
+            f"FACTORY_GATEWAY_STORE_DIR: no file can be made in {directory}: {type(error).__name__}"
+        ) from None
 
 
 def _required(env: Mapping[str, str], name: str) -> str:

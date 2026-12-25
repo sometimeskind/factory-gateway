@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
 from factory_gateway.board import BoardError, BoardRefused, McpBoard, Run, TokenAnswer
+from factory_gateway.store import Grant
 
 
 def board_server(runs: list[Any], recorded: list[dict[str, Any]]) -> FastMCP[Any]:
@@ -274,3 +276,104 @@ async def test_any_other_answer_to_a_refusal_is_an_error(
     board, _ = keeping(answer)
     with pytest.raises(kind):
         await board.record_refusal(*ASKED)
+
+
+# ---- record_grant and list_revokes ----
+
+GRANT = Grant(
+    id="0123456789abcdef",
+    run="20261222-work-01",
+    stage="work",
+    item="abcdefgh",
+    capability="rollout-restart",
+    target="widgets/deployment/press",
+    justification="The press holds a stale config.",
+    granted_by="policy work.rollout-restart",
+    granted_at=datetime(2026, 12, 22, 10, 0, 0, 500, tzinfo=UTC),
+    minutes=10,
+    expires=datetime(2026, 12, 22, 10, 10, 0, tzinfo=UTC),
+)
+SENT = {
+    "grant": "0123456789abcdef",
+    "run": "20261222-work-01",
+    "capability": "rollout-restart",
+    "target": "widgets/deployment/press",
+    "justification": "The press holds a stale config.",
+    "granted_by": "policy work.rollout-restart",
+    "expires": "2026-12-22T10:10:00+00:00",
+}
+
+
+def holding(answer: Any) -> tuple[McpBoard, list[dict[str, Any]]]:
+    server: FastMCP[Any] = FastMCP("board")
+    sent: list[dict[str, Any]] = []
+
+    # The board's own parameters: it refuses any other.
+    @server.tool
+    async def record_grant(  # pyright: ignore[reportUnusedFunction]
+        grant: str,
+        run: str,
+        capability: str,
+        target: str,
+        justification: str,
+        granted_by: str,
+        expires: str,
+        ended: str | None = None,
+    ) -> Any:
+        if isinstance(answer, Exception):
+            raise answer
+        facts = (grant, run, capability, target, justification, granted_by, expires)
+        kept: dict[str, Any] = dict(zip(SENT, facts, strict=True))
+        if ended is not None:
+            kept["ended"] = ended
+        sent.append(kept)
+        return answer
+
+    @server.tool
+    async def list_revokes() -> Any:  # pyright: ignore[reportUnusedFunction]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return mcp_board(server), sent
+
+
+async def test_a_grant_is_sent_with_its_facts_and_with_its_end_once_it_has_one() -> None:
+    board, sent = holding({"status": "recorded", "grant": GRANT.id, "state": "live"})
+    assert await board.record_grant(GRANT) == "live"
+    await board.record_grant(GRANT.model_copy(update={"ended": "claim-ended"}))
+    assert sent == [SENT, SENT | {"ended": "claim-ended"}]
+
+
+async def test_the_board_says_when_the_grant_was_revoked() -> None:
+    board, _ = holding({"status": "unchanged", "grant": GRANT.id, "state": "revoked"})
+    assert await board.record_grant(GRANT) == "revoked"
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        ({}, BoardError),
+        ({"status": "recorded", "state": "fine"}, BoardError),
+        (ToolError("no claim was made for the run"), BoardRefused),
+    ],
+)
+async def test_an_answer_to_a_grant_that_can_t_be_read_is_an_error(
+    answer: Any, kind: type[BoardError]
+) -> None:
+    board, _ = holding(answer)
+    with pytest.raises(kind):
+        await board.record_grant(GRANT)
+
+
+async def test_the_revokes_are_read_as_grant_ids() -> None:
+    assert await holding({"grants": []})[0].list_revokes() == []
+    assert await holding({"grants": [GRANT.id, "other"]})[0].list_revokes() == [GRANT.id, "other"]
+
+
+@pytest.mark.parametrize(
+    "answer", [{}, {"grants": "none"}, {"grants": [GRANT.id, 7]}, ToolError("no")]
+)
+async def test_revokes_the_gateway_can_t_read_are_an_error(answer: Any) -> None:
+    with pytest.raises(BoardError):
+        await holding(answer)[0].list_revokes()

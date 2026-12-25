@@ -1,12 +1,14 @@
-"""The board, as the gateway sees it: five MCP tools, as `process:gateway`.
+"""The board, as the gateway sees it: seven MCP tools, as `process:gateway`.
 
 `list_runs` hands out the runs the operator asked for and marks each running as it does:
 a run listed once is never listed again. `record_run` records how one ended. `whose_token`
 says whose token a caller of the gateway's own MCP sent (homelab#3991).
 `factory_history` reads the factory's history for an assess run (homelab#3540).
-`record_refusal` keeps a request of a run that the gateway refused (homelab#4470). The gateway
-reaches the board through the private gateway's hostname, which sets the route header the
-board needs before it accepts a static token (factory-board README, "Callers").
+`record_refusal` keeps a request of a run that the gateway refused (homelab#4470).
+`record_grant` keeps the board's copy of a grant and of its end, and `list_revokes` answers
+which grants the operator revoked (homelab#4504). The gateway reaches the board through the
+private gateway's hostname, which sets the route header the board needs before it accepts a
+static token (factory-board README, "Callers").
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ from typing import Any, Protocol
 
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
+
+from factory_gateway.store import Grant
 
 ITEM_ID = re.compile(r"^[a-z0-9]{8}$")
 log = logging.getLogger(__name__)
@@ -48,6 +52,10 @@ RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 STAGE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 AUDIENCE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
 
+# What record_grant may answer for a grant's state.
+LIVE = "live"
+GRANT_STATES = (LIVE, "expired", "revoked", "claim-ended")
+
 
 @dataclass(frozen=True)
 class TokenAnswer:
@@ -72,6 +80,10 @@ class Board(Protocol):
     async def factory_history(self, run: str, query: dict[str, Any]) -> dict[str, Any]: ...
 
     async def record_refusal(self, run: str, capability: str, reason: str, target: str) -> bool: ...
+
+    async def record_grant(self, grant: Grant) -> str: ...
+
+    async def list_revokes(self) -> list[str]: ...
 
 
 class McpBoard:
@@ -134,6 +146,39 @@ class McpBoard:
         if status not in ("recorded", "full"):
             raise BoardError("record_refusal answered with no readable status")
         return status == "recorded"
+
+    async def record_grant(self, grant: Grant) -> str:
+        """Send the grant as it is now, its end included once it has one, and answer with its
+        state on the board: `revoked` once the operator took it away, whatever is sent. The
+        same send again changes nothing there."""
+        arguments = {
+            "grant": grant.id,
+            "run": grant.run,
+            "capability": grant.capability,
+            "target": grant.target,
+            "justification": grant.justification,
+            "granted_by": grant.granted_by,
+            "expires": grant.expires.isoformat(),
+        }
+        if grant.ended is not None:
+            arguments["ended"] = grant.ended
+        answer = await self._call("record_grant", arguments)
+        state = answer.get("state")
+        if state not in GRANT_STATES:
+            raise BoardError("record_grant answered with no readable state")
+        return str(state)
+
+    async def list_revokes(self) -> list[str]:
+        """The IDs of the grants the operator revoked and the gateway has not marked ended."""
+        answer = await self._call("list_revokes", {})
+        listed = answer.get("grants")
+        if not isinstance(listed, list):
+            raise BoardError("list_revokes answered with no list of grants")
+        grants: list[Any] = listed  # pyright: ignore[reportUnknownVariableType]
+        if not all(isinstance(each, str) for each in grants):
+            # One that can't be read could be the one that matters.
+            raise BoardError("list_revokes answered with an unreadable grant ID")
+        return grants
 
     async def _call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:

@@ -19,12 +19,14 @@ from fastmcp.client.transports import StreamableHttpTransport
 from prometheus_client import REGISTRY, start_http_server
 
 from factory_gateway.board import McpBoard
-from factory_gateway.config import ConfigError, Settings, check_service_account
+from factory_gateway.config import ConfigError, Settings, check_service_account, check_store
 from factory_gateway.gateway import Gateway, Metrics
+from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
 from factory_gateway.policy import Policy, shipped
 from factory_gateway.server import RunTokens, build_server
+from factory_gateway.store import Store
 
 log = logging.getLogger("factory_gateway")
 
@@ -37,6 +39,7 @@ def main() -> None:
     try:
         settings = Settings.from_env(os.environ)
         check_service_account(settings.service_account_dir)
+        check_store(settings.store_dir)
     except ConfigError as error:
         log.error("[GATEWAY] %s", error)
         raise SystemExit(2) from None
@@ -63,16 +66,16 @@ async def serve(settings: Settings, policy: Policy) -> None:
         timeout=30,
     ) as api:
         board = McpBoard(board_client)
-        gateway = Gateway(
-            board,
-            Kube(api, lambda: token_file.read_text().strip()),
-            Metrics(REGISTRY),
-        )
+        kube = Kube(api, lambda: token_file.read_text().strip())
+        gateway = Gateway(board, kube, Metrics(REGISTRY))
+        grants = Grants(Store(settings.store_dir), board)
         # The runs' MCP, on its own port: nothing but a run's gateway token gets past its
         # HTTP layer. uvicorn takes SIGTERM for itself while it serves and hands it on when
         # it has stopped, so its end, however it came, also ends the poll loop.
-        identities = Identities(board, REGISTRY, settings.token_keep_seconds)
-        mcp = build_server(identities, board, policy, auth=RunTokens(identities))
+        identities = Identities(
+            board, REGISTRY, settings.token_keep_seconds, claim_ended=grants.claim_ended
+        )
+        mcp = build_server(identities, board, policy, grants, kube, auth=RunTokens(identities))
         server = uvicorn.Server(
             uvicorn.Config(
                 mcp.http_app(path="/mcp"),
@@ -97,6 +100,7 @@ async def serve(settings: Settings, policy: Policy) -> None:
             # stops. SIGTERM is waited on between ticks.
             while not stop.is_set():
                 await gateway.tick()
+                await grants.tick()
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=settings.poll_seconds)
         finally:

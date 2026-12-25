@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import tempfile
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -16,10 +18,12 @@ from prometheus_client import CollectorRegistry
 
 from factory_gateway.actions import requested
 from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
+from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
 from factory_gateway.policy import Policy, load, shipped
 from factory_gateway.server import RunTokens, build_server
+from factory_gateway.store import Store
 from tests.test_identity import BOARD_TOKEN, CLAIMED, ENDED, TOKEN, FakeBoard
 
 BASE = "http://gateway.test"
@@ -46,13 +50,21 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def built(identities: Identities, board: FakeBoard, policy: Policy, **options: Any) -> Any:
+    """The server on an empty store. Its way to the cluster is a real client's, which the
+    `http_calls` fixture sees."""
+    api = httpx.AsyncClient(base_url="https://10.96.0.1:443")
+    grants = Grants(Store(Path(tempfile.mkdtemp())), board)
+    return build_server(identities, board, policy, grants, Kube(api, lambda: "token"), **options)
+
+
 @asynccontextmanager
 async def served(keep: float = 5.0) -> AsyncGenerator[tuple[httpx.AsyncClient, FakeBoard]]:
     board = FakeBoard()
     board.answers[TOKEN] = CLAIMED
     board.answers[BOARD_TOKEN] = TokenAnswer("refused", "board")
     identities = Identities(board, CollectorRegistry(), keep)
-    server = build_server(identities, board, shipped(), auth=RunTokens(identities))
+    server = built(identities, board, shipped(), auth=RunTokens(identities))
     asgi = server.http_app(path="/mcp")
     async with (
         asgi.router.lifespan_context(asgi),
@@ -144,11 +156,11 @@ async def test_the_token_is_refused_once_the_claim_has_ended() -> None:
 async def test_the_tool_checks_for_itself_whatever_the_http_layer_let_through() -> None:
     board = FakeBoard()
     identities = Identities(board, CollectorRegistry())
-    server = build_server(identities, board, shipped(), bearer=lambda: BOARD_TOKEN)
+    server = built(identities, board, shipped(), bearer=lambda: BOARD_TOKEN)
     async with Client(server) as client:
         with pytest.raises(ToolError, match="not a running run's gateway token"):
             await client.call_tool("whoami", {})
-    server = build_server(identities, board, shipped(), bearer=lambda: None)
+    server = built(identities, board, shipped(), bearer=lambda: None)
     async with Client(server) as client:
         with pytest.raises(ToolError, match="not signed in"):
             await client.call_tool("whoami", {})
@@ -156,13 +168,16 @@ async def test_the_tool_checks_for_itself_whatever_the_http_layer_let_through() 
 
 async def test_the_tools_and_which_of_them_only_read() -> None:
     board = FakeBoard()
-    server = build_server(Identities(board, CollectorRegistry()), board, shipped())
+    server = built(Identities(board, CollectorRegistry()), board, shipped())
     async with Client(server) as client:
         tools = await client.list_tools()
     assert {tool.name: tool.annotations and tool.annotations.read_only_hint for tool in tools} == {
         "whoami": True,
         "factory_history": True,
         "request_action": False,
+        "rollout-restart": False,
+        "create-job": False,
+        "annotate": False,
     }
 
 
@@ -189,7 +204,7 @@ def history_server(answer: TokenAnswer = ASSESS) -> tuple[Any, FakeBoard]:
     board.answers[TOKEN] = answer
     board.history = HISTORY
     identities = Identities(board, CollectorRegistry())
-    return build_server(identities, board, shipped(), bearer=lambda: TOKEN), board
+    return built(identities, board, shipped(), bearer=lambda: TOKEN), board
 
 
 @contextmanager
@@ -308,6 +323,7 @@ REQUESTED: dict[str, Any] = {
     "item": "abcdefgh",
     "capability": "rollout-restart",
     "target": "widgets/deployment/press",
+    "grant": None,
     "outcome": "refused",
     "recorded": True,
 }
@@ -340,7 +356,7 @@ def request_server(
     board = FakeBoard()
     board.answers[TOKEN] = answer
     identities = Identities(board, CollectorRegistry())
-    return build_server(identities, board, policy, bearer=lambda: TOKEN), board
+    return built(identities, board, policy, bearer=lambda: TOKEN), board
 
 
 async def refused(server: Any, caplog: pytest.LogCaptureFixture, **change: Any) -> str:
@@ -403,25 +419,6 @@ async def test_a_protected_namespace_is_refused_whatever_the_table_says(
     assert board.refusals == [(RUN, capability, WHY, target)]
     assert http_calls == []
     assert history_events(caplog) == [REQUESTED | {"capability": capability, "target": None}]
-
-
-@pytest.mark.parametrize(
-    ("capability", "target"),
-    [
-        ("rollout-restart", "widgets/deployment/press"),
-        ("create-job", "widgets/nightly/nightly-manual-1"),
-        ("annotate", "argocd/widgets/hard"),
-    ],
-)
-async def test_nothing_is_granted_even_when_a_row_allows_it(
-    capability: str, target: str, http_calls: list[str], caplog: pytest.LogCaptureFixture
-) -> None:
-    server, board = request_server(AUTO)
-    told = await refused(server, caplog, capability=capability, target=target)
-    assert "the gateway grants nothing yet" in told
-    assert board.refusals == [(RUN, capability, WHY, target)]
-    assert http_calls == []
-    assert history_events(caplog) == [REQUESTED | {"capability": capability, "target": target}]
 
 
 async def test_a_target_that_fails_its_check_is_recorded_and_not_logged(

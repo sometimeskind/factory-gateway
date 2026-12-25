@@ -49,11 +49,13 @@ class RunIdentity:
 
 
 class TokenRefused(Exception):
-    """The caller is not served. `audience` says why, and is safe to log."""
+    """The caller is not served. `audience` says why, and is safe to log. `who` is the run
+    whose claim has ended; None for any other token."""
 
-    def __init__(self, audience: str) -> None:
+    def __init__(self, audience: str, who: RunIdentity | None = None) -> None:
         super().__init__(audience)
         self.audience = audience
+        self.who = who
 
 
 class Identities:
@@ -63,7 +65,10 @@ class Identities:
         registry: CollectorRegistry,
         keep_seconds: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
+        claim_ended: Callable[[str], None] = lambda run: None,
     ) -> None:
+        """`claim_ended` is told the run each time the board answers that its claim ended."""
+        self._claim_ended = claim_ended
         self._board = board
         self._keep_seconds = keep_seconds
         self._clock = clock
@@ -93,12 +98,16 @@ class Identities:
         except BoardError as error:
             log.warning("[GATEWAY] the board could not be asked whose token it is: %s", error)
             raise self._refuse(UNVERIFIED) from None
-        if answer.status == CLAIMED and answer.run and answer.stage and answer.item:
+        who = None
+        if answer.run and answer.stage and answer.item:
             who = RunIdentity(answer.run, answer.stage, answer.item)
+        if answer.status == CLAIMED and who is not None:
             self._keep(key, who)
             return who
         if answer.status == ENDED:
-            raise self._refuse(CLAIM_ENDED, answer.run)
+            if who is not None:
+                self._claim_ended(who.run)
+            raise self._refuse(CLAIM_ENDED, who)
         if answer.status == WRONG_AUDIENCE and answer.audience:
             raise self._refuse(answer.audience)
         raise self._refuse(UNKNOWN_TOKEN)
@@ -113,10 +122,10 @@ class Identities:
             del self._kept[next(iter(self._kept))]
         self._kept[key] = (now + self._keep_seconds, who)
 
-    def _refuse(self, audience: str, run: str | None = None) -> TokenRefused:
+    def _refuse(self, audience: str, who: RunIdentity | None = None) -> TokenRefused:
         self._refused.labels(audience=audience).inc()
-        if run is None:
+        if who is None:
             log.warning("[GATEWAY] token refused audience=%s", audience)
         else:
-            log.warning("[GATEWAY] token refused audience=%s run=%s", audience, run)
-        return TokenRefused(audience)
+            log.warning("[GATEWAY] token refused audience=%s run=%s", audience, who.run)
+        return TokenRefused(audience, who)

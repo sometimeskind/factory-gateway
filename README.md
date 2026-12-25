@@ -6,11 +6,16 @@ the run, makes the API call that the item's typed fields describe, once, and rec
 result on the item. No agent holds its credential, and it runs no `kubectl` binary.
 
 It also serves the factory's runs an MCP that knows which run is calling
-([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). That MCP has
-three tools, `whoami`, `factory_history` and `request_action`
-([A run's request](#a-runs-request)), and touches nothing on the cluster yet.
+([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). Three of that MCP's
+tools touch nothing on the cluster: `whoami`, `factory_history` and `request_action`
+([A run's request](#a-runs-request)). The other three, `rollout-restart`, `create-job` and
+`annotate`, each make one kind of call there, and only under a grant
+([The action tools](#the-action-tools)). Every row of the shipped policy table is `never`, so
+today no run gets one.
 
 ## What it runs
+
+For the operator's `run`, and for a run's call under a grant:
 
 | Verb | The call | RBAC (homelab `kubernetes/gateway-rbac/`) |
 |------|----------|-------------------------------------------|
@@ -94,9 +99,10 @@ token its claim came with as the bearer (`factory-board`'s README, "A run's gate
 ## A run's request
 
 With `request_action` a run asks for an action on the cluster (homelab#4470, chunk 2 of
-homelab#4421). **Nothing is granted yet**: every request is refused, calls nothing on the
-cluster and is recorded on the board as `wanted`. No run can call the tool until its role's
-allowlist admits it (chunk 6), and grants are chunk 5.
+homelab#4421). It calls nothing there. A request that passes every check below gets a grant
+([Grants](#grants), homelab#4504, chunk 5); any other is refused and recorded on the board as
+`wanted`. Every shipped row is `never`, so today each one is refused. No run can call the tool
+until its role's allowlist admits it (chunk 6).
 
 | Field | Holds |
 |-------|-------|
@@ -118,11 +124,14 @@ checks, in this order, and the first that fails is the reason the run gets:
 2. The target passes the check that an item's action passes ([The rules](#the-rules)). A
    protected namespace is refused here, whatever the policy table says; a refresh in `argocd`
    is the one exception.
-3. The policy table allows it.
+3. The policy table allows it, for as long as it asks.
+4. The store and the board take the grant.
 
-A request that passes all three is refused as well, because the gateway grants nothing yet.
+**The answer** to a granted request is `{"grant", "capability", "target", "expires",
+"recorded"}`. `recorded` is `false` when the board could not be reached: the grant does not work
+until the board has it, and the gateway sends it again every poll.
 
-**The record.** Each refusal is sent to the board once, with `record_refusal`
+**The record of a refusal.** Each is sent to the board once, with `record_refusal`
 (`factory-board`'s README, "What the gateway refused"): the run, the capability, the target and
 the justification. When the board can't be reached, refuses it or has its 20 for the run
 already, the request stays refused, and the run is told that it was not recorded.
@@ -131,11 +140,13 @@ already, the request stays refused, and the run is told that it was not recorded
 
 ```json
 {"event": "request_action", "run": "20261222-work-01", "stage": "work", "item": "abcdefgh",
- "capability": "rollout-restart", "target": "widgets/deployment/press", "outcome": "refused",
- "recorded": true}
+ "capability": "rollout-restart", "target": "widgets/deployment/press", "grant": null,
+ "outcome": "refused", "recorded": true}
 ```
 
-- `outcome` is `refused`, the only one there is yet. `recorded` says whether the board kept it.
+- `outcome` is `granted` or `refused`, and `grant` the grant's ID, or `null` on a refused one.
+  `recorded` says whether the board kept the grant or the refusal.
+- The same record goes to the gateway's store ([The store](#the-store)).
 - `target` is `null` when it failed its check, or when the capability has none to check it by.
 - The justification is never logged.
 - A call with a token the board does not accept, or with fields that don't fit the table above
@@ -160,6 +171,100 @@ rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace
 - Any other decision (`approver` waits for chunk 4 of homelab#3699), capability, key or
   argument is refused when the table is loaded. The gateway loads it before it reads its
   settings, and a table that is refused or missing stops it with status 1.
+- Each call under a grant asks the table of the running image again, with the grant's own time
+  limit. So a row that is narrowed or set to `never` also stops the grants made before.
+
+## Grants
+
+A grant lets one run do one action on one target for a time (homelab#4504). The gateway makes
+it, keeps it and decides on it. The board holds a copy, where the operator sees it and can
+revoke it (`factory-board`'s README, "What the gateway granted").
+
+| Field | Holds |
+|-------|-------|
+| `id` | 16 hex digits |
+| `run`, `stage`, `item` | The run it was made to, as the board named it |
+| `capability`, `target` | What it may do and on what, as the request spelled it |
+| `justification` | The run's own |
+| `granted_by` | The policy row, `policy <stage>.<capability>` |
+| `granted_at`, `minutes`, `expires` | When it was made, the time the run asked for, and when that is over, in whole seconds rounded down |
+| `undo` | How to undo the action: `null`, since none of the three has an undo |
+| `recorded`, `ended`, `settled` | Whether the board has it, why it ended, and whether nothing is left to send |
+
+- **It works only once the board has it**, since the operator could not see or revoke it before.
+  Every poll sends again what the board could not be reached for. One that the board answers
+  with an error is dropped, and the request is refused.
+- **It may be used more than once** while it lasts, on its own target. A plain refresh and a
+  hard one are two targets.
+
+**How it ends**, for good, and whichever comes first:
+
+| `ended` | When |
+|---------|------|
+| `expired` | Its time is over |
+| `revoked` | The operator revoked it on the board. The gateway reads the revokes (`list_revokes`) at each action call, and every poll while a grant is live |
+| `claim-ended` | The board answered, for a token of that run, that its claim has ended |
+
+The gateway can't ask the board about a claim by the run's ID, only by its token. When a run
+goes away without another call, its grant shows as live until it expires. Nothing can use it
+meanwhile: each call needs the run's token and a claim that runs. An end is sent to the board
+once, with `record_grant` and `ended`, and again every poll while the board can't be reached.
+
+### The store
+
+`FACTORY_GATEWAY_STORE_DIR` is a directory on a volume, so that grants and revokes survive a
+restart:
+
+- `grants/<id>.json` holds one grant each. It is replaced whole, and none is deleted. One that
+  can't be read at the start is logged and not honoured.
+- `events.jsonl` holds a line per request and per action call: the event as it is logged, and
+  its time under `at`.
+
+A grant the store does not take is not made. A token is never written there. If the store is
+lost, no run has a grant any more.
+
+## The action tools
+
+| Tool | Arguments | The grant's target |
+|------|-----------|--------------------|
+| `rollout-restart` | `namespace`, `resource` (`deployment`, `statefulset` or `daemonset`), `name` | `<namespace>/<resource>/<name>` |
+| `create-job` | `namespace`, `cronjob`, `job` (the new Job's name) | `<namespace>/<cronjob>/<job>` |
+| `annotate` | `application`, `hard` (default `false`) | `argocd/<application>`, with `/hard` when `hard` is `true` |
+
+These are the names a role's allowlist admits (homelab#4421, chunk 6). There is no `delete`
+tool and none that takes a command. Each makes the call of the same name under
+[What it runs](#what-it-runs), once, and never tries it again.
+
+Every call is checked in full, in this order, and one that fails calls nothing on the cluster:
+
+1. The run's claim runs, as the board says now.
+2. The arguments pass the check that an item's action passes, protected namespaces included.
+3. The run has a grant for this capability and this target, which the board has, which has not
+   ended and is not among the revokes the board lists now.
+4. The policy table still allows it.
+
+When the board can't be asked, the call is refused. An error that starts with `refused` called
+nothing. One that starts with `failed` says that the API refused the call or that it did not
+complete, in which case it may have taken effect.
+
+**The event.** One JSON line per call, granted or refused, and the same in the store:
+
+```json
+{"event": "action", "call": "0f1e2d3c4b5a6978", "run": "20261222-work-01", "stage": "work",
+ "item": "abcdefgh", "capability": "rollout-restart", "target": "widgets/deployment/press",
+ "grant": "8796a5b4c3d2e1f0", "granted_by": "policy work.rollout-restart",
+ "outcome": "succeeded"}
+```
+
+- `outcome` is `succeeded`, `failed` or `refused`. Only a `refused` one called nothing.
+- `call` is the call's own ID, since one grant may be used more than once.
+- `target` is `null` when the arguments failed their check. `grant` and `granted_by` are `null`
+  when the run has no grant for the target, and name the latest when it has one that does not
+  work.
+- `run`, `stage` and `item` are `null` when the board did not say whose token it is.
+- The justification is never logged. The grant in the store has it.
+- Arguments that are not of the tool's types never reach the tool: that is FastMCP's own
+  warning, as for `factory_history`.
 
 ## The run event
 
@@ -198,6 +303,7 @@ On `:9090/metrics`:
 |----------|-|
 | `FACTORY_GATEWAY_BOARD_URL` | The board's MCP endpoint on the **private gateway** (`https://board-ext.prins.id/mcp`), never the board's Service: the board accepts a static token only on the route that sets `X-Factory-Board-Route: private` |
 | `FACTORY_GATEWAY_BOARD_TOKEN` | The raw `process:gateway` token; the board holds its SHA-256 (`FACTORY_BOARD_GATEWAY_TOKEN_SHA256`) |
+| `FACTORY_GATEWAY_STORE_DIR` | Where the grants and the events are kept ([The store](#the-store)): the absolute path of a directory the gateway can write to |
 | `FACTORY_GATEWAY_POLL_SECONDS` | Default 5, from 1 to 300 |
 | `FACTORY_GATEWAY_METRICS_PORT` | Default 9090 |
 | `FACTORY_GATEWAY_MCP_PORT` | The runs' MCP, default 8000 |
@@ -205,8 +311,8 @@ On `:9090/metrics`:
 | `FACTORY_GATEWAY_TOKEN_KEEP_SECONDS` | How long the HTTP layer keeps a `claimed` answer; default 5, from 0 (ask every time) to 30 |
 | `KUBERNETES_SERVICE_HOST`, `_PORT` | Set by the kubelet; the token and CA come from the pod's ServiceAccount mount, read for every call |
 
-A missing or bad setting, or a missing ServiceAccount mount, stops it with status 2 before
-it polls. SIGTERM is waited on between polls, so a run that started is recorded first.
+A missing or bad setting, a store directory that takes no file, or a missing ServiceAccount
+mount stops it with status 2 before it polls. SIGTERM is waited on between polls, so a run that started is recorded first.
 
 ## Develop
 

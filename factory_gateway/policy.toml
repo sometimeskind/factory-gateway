@@ -6,7 +6,8 @@
 #
 # `arguments` is optional: by an argument's name, the only values it may have, for example
 # { namespace = ["widgets"], resource = ["deployment"] }. A stage or a capability with no row
-# is `never`. Every row here is `never`: the gateway grants nothing yet.
+# is `never`. Every row here is `never`, so no run gets a grant. A change here also decides
+# about the grants already made: each call under one asks this table again.
 
 [assess]
 rollout-restart = { decision = "never", max_minutes = 15 }

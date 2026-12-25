@@ -150,6 +150,22 @@ def requested(capability: str, target: str) -> Action:
     return _checked(action | dict(zip(names, parts, strict=True)))
 
 
+def called(capability: str, arguments: dict[str, Any]) -> Action:
+    """The action one of the action tools was called for (homelab#4504), or Refused with the
+    reason. The same check again, the protected namespaces included."""
+    verb, _ = CAPABILITIES[capability]
+    return _checked(arguments | {"verb": verb})
+
+
+def target_of(capability: str, action: Action) -> str:
+    """The target a request names this action by: `requested` turns it back into the action."""
+    _, names = CAPABILITIES[capability]
+    parts = [str(getattr(action, name)) for name in names]
+    if isinstance(action, Annotate) and action.hard:
+        parts.append("hard")
+    return "/".join(parts)
+
+
 def _checked(action: dict[str, Any]) -> Action:
     """The action, once every field and its namespace passed."""
     try:

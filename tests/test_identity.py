@@ -10,6 +10,7 @@ from prometheus_client import CollectorRegistry
 
 from factory_gateway.board import BoardError, Run, TokenAnswer
 from factory_gateway.identity import Identities, RunIdentity, TokenRefused
+from factory_gateway.store import Grant
 
 TOKEN = "gateway-token-of-a-run-0123456789abcdefghij"
 BOARD_TOKEN = "board-token-of-a-run-0123456789abcdefghijkl"
@@ -26,6 +27,11 @@ class FakeBoard:
         self.history_asked: list[tuple[str, dict[str, Any]]] = []
         self.keeps: bool | BoardError = True
         self.refusals: list[tuple[str, str, str, str]] = []
+        # What record_grant answers for a grant that has not ended, and what it was sent.
+        self.state: str | BoardError = "live"
+        self.grants: list[Grant] = []
+        self.revoked: list[str] | BoardError = []
+        self.revokes_read = 0
 
     async def list_runs(self) -> list[Run]:
         return []
@@ -51,6 +57,18 @@ class FakeBoard:
         if isinstance(self.keeps, BoardError):
             raise self.keeps
         return self.keeps
+
+    async def record_grant(self, grant: Grant) -> str:
+        self.grants.append(grant)
+        if isinstance(self.state, BoardError):
+            raise self.state
+        return grant.ended or self.state
+
+    async def list_revokes(self) -> list[str]:
+        self.revokes_read += 1
+        if isinstance(self.revoked, BoardError):
+            raise self.revoked
+        return self.revoked
 
 
 class Clock:
@@ -137,6 +155,22 @@ async def test_a_tool_s_check_never_uses_a_kept_answer() -> None:
     with pytest.raises(TokenRefused):
         await identities.of(TOKEN, fresh=False)
     assert board.asked == [TOKEN, TOKEN, TOKEN]
+
+
+async def test_a_run_whose_claim_ended_is_told_of_and_no_other_token_is() -> None:
+    told: list[str] = []
+    board = FakeBoard()
+    identities = Identities(board, CollectorRegistry(), claim_ended=told.append)
+    for answer in (CLAIMED, TokenAnswer("unknown"), BoardError("no route"), ENDED):
+        assert told == []
+        board.answers[TOKEN] = answer
+        if answer is CLAIMED:
+            await identities.of(TOKEN, fresh=True)
+            continue
+        with pytest.raises(TokenRefused) as raised:
+            await identities.of(TOKEN, fresh=True)
+        assert raised.value.who == (WHO if answer is ENDED else None)
+    assert told == [WHO.run]
 
 
 async def test_only_a_claimed_answer_is_kept() -> None:

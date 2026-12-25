@@ -23,6 +23,7 @@ from factory_gateway.config import ConfigError, Settings, check_service_account
 from factory_gateway.gateway import Gateway, Metrics
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
+from factory_gateway.policy import Policy, shipped
 from factory_gateway.server import RunTokens, build_server
 
 log = logging.getLogger("factory_gateway")
@@ -30,16 +31,19 @@ log = logging.getLogger("factory_gateway")
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    # Before the settings, and not caught: a table that is bad or not in the image ends the
+    # process with status 1, which CI's image check tells from the settings' status 2.
+    policy = shipped()
     try:
         settings = Settings.from_env(os.environ)
         check_service_account(settings.service_account_dir)
     except ConfigError as error:
         log.error("[GATEWAY] %s", error)
         raise SystemExit(2) from None
-    asyncio.run(serve(settings))
+    asyncio.run(serve(settings, policy))
 
 
-async def serve(settings: Settings) -> None:
+async def serve(settings: Settings, policy: Policy) -> None:
     start_http_server(settings.metrics_port, registry=REGISTRY)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -68,7 +72,7 @@ async def serve(settings: Settings) -> None:
         # HTTP layer. uvicorn takes SIGTERM for itself while it serves and hands it on when
         # it has stopped, so its end, however it came, also ends the poll loop.
         identities = Identities(board, REGISTRY, settings.token_keep_seconds)
-        mcp = build_server(identities, board, auth=RunTokens(identities))
+        mcp = build_server(identities, board, policy, auth=RunTokens(identities))
         server = uvicorn.Server(
             uvicorn.Config(
                 mcp.http_app(path="/mcp"),

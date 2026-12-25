@@ -1,4 +1,5 @@
-"""The gateway's own check of a run's fields. It trusts nothing the board sends.
+"""The gateway's own check of an action's fields. It trusts nothing the board sends, nor what
+a factory run asks for (`requested`, homelab#4470).
 
 The board checked the item when a session wrote it, and checked the verb when the operator
 asked for the run. The gateway checks again, against its own copy of the rules, before it
@@ -24,6 +25,15 @@ Subdomain = Annotated[
 ]
 
 VERBS = ("rollout restart", "create job", "annotate")
+
+# What a run may ask for (homelab#4470), by the name the policy table and the board use: the
+# verb, and the arguments its target names, in order, with a "/" between them. A refresh may
+# end in "/hard". No Kubernetes name holds a "/".
+CAPABILITIES = {
+    "rollout-restart": ("rollout restart", ("namespace", "resource", "name")),
+    "create-job": ("create job", ("namespace", "cronjob", "job")),
+    "annotate": ("annotate", ("namespace", "application")),
+}
 
 # homelab#3712: no request of the gateway's is admitted in these. `argocd` is among them
 # but for the refresh annotation on an Application, the one thing the gateway does there.
@@ -117,10 +127,35 @@ def parse(fields: Any) -> Action:
         raise Refused(
             f"the gateway does not run {shown!r}: only rollout restart, create job and annotate"
         )
+    return _checked(action)
+
+
+def requested(capability: str, target: str) -> Action:
+    """The action a run asks for by a capability and a target, or Refused with the reason.
+    The same check as an item's action, the protected namespaces included."""
+    if capability not in CAPABILITIES:
+        raise Refused(
+            f"the gateway has no capability {capability!r}: "
+            "only rollout-restart, create-job and annotate"
+        )
+    verb, names = CAPABILITIES[capability]
+    parts: list[str] = target.split("/")
+    action: dict[str, Any] = {"verb": verb}
+    if capability == "annotate" and len(parts) == len(names) + 1 and parts[-1] == "hard":
+        action["hard"] = True
+        parts.pop()
+    if len(parts) != len(names):
+        shape = "/".join(f"<{name}>" for name in names)
+        raise Refused(f"the target fails the gateway's check: {capability} takes {shape}")
+    return _checked(action | dict(zip(names, parts, strict=True)))
+
+
+def _checked(action: dict[str, Any]) -> Action:
+    """The action, once every field and its namespace passed."""
     try:
         parsed = _ACTION.validate_python(action)
     except ValidationError as error:
-        raise Refused(f"the action fails the gateway's check: {_first_error(error)}") from None
+        raise Refused(f"the action fails the gateway's check: {first_error(error)}") from None
     if isinstance(parsed, Annotate):
         if parsed.namespace != ARGOCD_NAMESPACE:
             raise Refused("the gateway refreshes Applications in argocd only")
@@ -129,8 +164,8 @@ def parse(fields: Any) -> Action:
     return parsed
 
 
-def _first_error(error: ValidationError) -> str:
-    """The first problem, by field and message: never the value, which is the board's."""
+def first_error(error: ValidationError) -> str:
+    """The first problem, by field and message: never the value, which is the caller's."""
     first = error.errors(include_url=False, include_input=False, include_context=False)[0]
     where = ".".join(str(part) for part in first["loc"]) or "action"
     return f"{where}: {first['msg']}"

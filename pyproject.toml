@@ -20,6 +20,9 @@ factory-gateway = "factory_gateway.__main__:main"
 where = ["."]
 include = ["factory_gateway*"]
 
+[tool.setuptools.package-data]
+factory_gateway = ["policy.toml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

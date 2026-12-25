@@ -7,7 +7,8 @@ result on the item. No agent holds its credential, and it runs no `kubectl` bina
 
 It also serves the factory's runs an MCP that knows which run is calling
 ([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). That MCP has
-two tools, `whoami` and `factory_history`, and touches nothing on the cluster yet.
+three tools, `whoami`, `factory_history` and `request_action`
+([A run's request](#a-runs-request)), and touches nothing on the cluster yet.
 
 ## What it runs
 
@@ -89,6 +90,76 @@ token its claim came with as the bearer (`factory-board`'s README, "A run's gate
   Nothing that was asked or read is logged, nor the board's words. A token the board does not
   accept is logged as any refused token, and arguments that don't fit the tool are FastMCP's
   own warning.
+
+## A run's request
+
+With `request_action` a run asks for an action on the cluster (homelab#4470, chunk 2 of
+homelab#4421). **Nothing is granted yet**: every request is refused, calls nothing on the
+cluster and is recorded on the board as `wanted`. No run can call the tool until its role's
+allowlist admits it (chunk 6), and grants are chunk 5.
+
+| Field | Holds |
+|-------|-------|
+| `capability` | `rollout-restart`, `create-job` or `annotate`. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
+| `target` | One line, at most 200 characters, its parts split by `/` (below) |
+| `justification` | Why the run needs it: one line, at most 300 characters |
+| `time_limit_minutes` | From 1 to 240 |
+
+| Capability | Target |
+|------------|--------|
+| `rollout-restart` | `<namespace>/<deployment, statefulset or daemonset>/<name>` |
+| `create-job` | `<namespace>/<cronjob>/<name of the new Job>` |
+| `annotate` | `argocd/<application>`, or `argocd/<application>/hard` for a hard refresh |
+
+The run and its stage are the board's answer for the token, asked at the call. The gateway then
+checks, in this order, and the first that fails is the reason the run gets:
+
+1. It has the capability.
+2. The target passes the check that an item's action passes ([The rules](#the-rules)). A
+   protected namespace is refused here, whatever the policy table says; a refresh in `argocd`
+   is the one exception.
+3. The policy table allows it.
+
+A request that passes all three is refused as well, because the gateway grants nothing yet.
+
+**The record.** Each refusal is sent to the board once, with `record_refusal`
+(`factory-board`'s README, "What the gateway refused"): the run, the capability, the target and
+the justification. When the board can't be reached, refuses it or has its 20 for the run
+already, the request stays refused, and the run is told that it was not recorded.
+
+**The event.** One JSON line per request:
+
+```json
+{"event": "request_action", "run": "20261222-work-01", "stage": "work", "item": "abcdefgh",
+ "capability": "rollout-restart", "target": "widgets/deployment/press", "outcome": "refused",
+ "recorded": true}
+```
+
+- `outcome` is `refused`, the only one there is yet. `recorded` says whether the board kept it.
+- `target` is `null` when it failed its check, or when the capability has none to check it by.
+- The justification is never logged.
+- A call with a token the board does not accept, or with fields that don't fit the table above
+  (an unknown field included), never becomes a request. It is refused, not recorded on the
+  board, and logged as for `factory_history`.
+
+### The policy table
+
+`factory_gateway/policy.toml` says, for each stage and capability, what a run may be granted. It
+ships in the image, so a change to it is a pull request here. Every shipped row is `never`.
+
+```toml
+[incident]
+rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace = ["widgets"] } }
+```
+
+- `decision` is `auto` or `never`. A stage or a capability with no row is `never`.
+- `max_minutes` is the longest time limit a request may have, from 1 to 240.
+- `arguments` is optional. It lists, by an argument's name, the only values it may have:
+  `namespace`, `resource` and `name`; `namespace`, `cronjob` and `job`; `namespace`,
+  `application` and `hard` (`true` or `false`).
+- Any other decision (`approver` waits for chunk 4 of homelab#3699), capability, key or
+  argument is refused when the table is loaded. The gateway loads it before it reads its
+  settings, and a table that is refused or missing stops it with status 1.
 
 ## The run event
 

@@ -218,3 +218,59 @@ async def test_the_board_s_refusal_of_a_query_keeps_its_words() -> None:
     board, _ = with_history(ToolError("the window is at most 30 days"))
     with pytest.raises(BoardRefused, match="at most 30 days"):
         await board.factory_history("20261222-assess-01", {"since": "2026-12-20"})
+
+
+# ---- record_refusal ----
+
+
+def keeping(answer: Any) -> tuple[McpBoard, list[dict[str, Any]]]:
+    server: FastMCP[Any] = FastMCP("board")
+    kept: list[dict[str, Any]] = []
+
+    @server.tool
+    async def record_refusal(  # pyright: ignore[reportUnusedFunction]
+        run: str, capability: str, reason: str, target: str | None = None
+    ) -> Any:
+        if isinstance(answer, Exception):
+            raise answer
+        kept.append({"run": run, "capability": capability, "reason": reason, "target": target})
+        return answer
+
+    return mcp_board(server), kept
+
+
+ASKED = ("20261222-work-01", "delete", "A stuck job.", "widgets/job/press")
+
+
+async def test_a_refusal_is_sent_with_the_run_s_reason_and_target() -> None:
+    board, kept = keeping({"status": "recorded", "run": "20261222-work-01"})
+    assert await board.record_refusal(*ASKED) is True
+    assert kept == [
+        {
+            "run": "20261222-work-01",
+            "capability": "delete",
+            "reason": "A stuck job.",
+            "target": "widgets/job/press",
+        }
+    ]
+
+
+async def test_a_run_with_its_twenty_refusals_has_no_more_kept() -> None:
+    board, _ = keeping({"status": "full", "run": "20261222-work-01"})
+    assert await board.record_refusal(*ASKED) is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        ({}, BoardError),
+        ({"status": "fine"}, BoardError),
+        (ToolError("no claim was made for the run"), BoardRefused),
+    ],
+)
+async def test_any_other_answer_to_a_refusal_is_an_error(
+    answer: Any, kind: type[BoardError]
+) -> None:
+    board, _ = keeping(answer)
+    with pytest.raises(kind):
+        await board.record_refusal(*ASKED)

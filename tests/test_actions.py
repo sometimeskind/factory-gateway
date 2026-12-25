@@ -11,6 +11,7 @@ from factory_gateway.actions import (
     Refused,
     RolloutRestart,
     parse,
+    requested,
 )
 
 RESTART: dict[str, Any] = {
@@ -155,3 +156,61 @@ def test_the_protected_namespaces_are_gateway_guard_s() -> None:
 def test_a_refresh_is_in_argocd_only() -> None:
     with pytest.raises(Refused, match="argocd only"):
         parse(item(ANNOTATE | {"namespace": "widgets"}))
+
+
+# ---- what a run asks for, by capability and target ----
+
+
+@pytest.mark.parametrize(
+    ("capability", "target", "action"),
+    [
+        ("rollout-restart", "widgets/deployment/press", RESTART),
+        ("create-job", "widgets/nightly/nightly-manual-1", CREATE_JOB),
+        ("annotate", "argocd/widgets", ANNOTATE),
+        ("annotate", "argocd/widgets/hard", ANNOTATE | {"hard": True}),
+        ("annotate", "argocd/hard", ANNOTATE | {"application": "hard"}),
+    ],
+)
+def test_a_target_names_the_same_action_as_an_item(
+    capability: str, target: str, action: dict[str, Any]
+) -> None:
+    assert requested(capability, target) == parse(item(action))
+
+
+@pytest.mark.parametrize("capability", ["delete", "scale", "rollout restart", ""])
+def test_a_capability_the_gateway_does_not_have_is_refused(capability: str) -> None:
+    with pytest.raises(Refused, match="only rollout-restart, create-job and annotate"):
+        requested(capability, "widgets/deployment/press")
+
+
+@pytest.mark.parametrize(
+    ("capability", "target"),
+    [
+        ("rollout-restart", "press"),
+        ("rollout-restart", "widgets/deployment/press/hard"),
+        ("rollout-restart", "widgets/deployment/"),
+        ("rollout-restart", "widgets/pod/press"),
+        ("rollout-restart", "widgets/deployment/PRESS"),
+        ("create-job", "widgets/nightly"),
+        ("create-job", "widgets/nightly/" + "a" * 64),
+        ("annotate", "argocd/widgets/soft"),
+        ("annotate", "argocd/widgets/hard/hard"),
+    ],
+)
+def test_a_target_off_the_rules_is_refused_and_not_quoted(capability: str, target: str) -> None:
+    with pytest.raises(Refused, match="fails the gateway's check") as refused:
+        requested(capability, target)
+    assert target not in refused.value.reason
+
+
+@pytest.mark.parametrize("namespace", sorted(PROTECTED_NAMESPACES))
+def test_a_run_s_target_is_not_in_a_protected_namespace(namespace: str) -> None:
+    with pytest.raises(Refused, match="protected namespace"):
+        requested("rollout-restart", f"{namespace}/deployment/press")
+    with pytest.raises(Refused, match="protected namespace"):
+        requested("create-job", f"{namespace}/nightly/nightly-manual-1")
+
+
+def test_a_run_s_refresh_is_in_argocd_only() -> None:
+    with pytest.raises(Refused, match="argocd only"):
+        requested("annotate", "widgets/press")

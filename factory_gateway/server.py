@@ -89,8 +89,9 @@ def build_server(
     auth: Any | None = None,
     bearer: Callable[[], str | None] = _bearer,
 ) -> FastMCP[Any]:
-    """The MCP server. It is given no way to call the cluster. `auth` is RunTokens(identities) in production; `bearer` reads the
-    caller's token for a tool's own check, and a test passes its own."""
+    """The MCP server. It is given no way to call the cluster. `auth` is
+    RunTokens(identities) in production; `bearer` reads the caller's token for a tool's own
+    check, and a test passes its own."""
     mcp: FastMCP[Any] = FastMCP("factory-gateway", instructions=INSTRUCTIONS, auth=auth)
 
     async def caller() -> RunIdentity:

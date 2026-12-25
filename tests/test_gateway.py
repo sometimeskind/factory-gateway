@@ -45,6 +45,9 @@ class FakeBoard:
     async def factory_history(self, run: str, query: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("the executor never reads the history")
 
+    async def record_refusal(self, run: str, capability: str, reason: str, target: str) -> bool:
+        raise AssertionError("the executor records a refused run with record_run")
+
 
 class Setup:
     def __init__(self, *responses: httpx.Response | Exception) -> None:

@@ -1,4 +1,4 @@
-"""The runs' MCP over HTTP: who gets past its sign-in, and what whoami answers."""
+"""The runs' MCP: who gets past its sign-in over HTTP, and what each tool answers."""
 
 from __future__ import annotations
 
@@ -14,8 +14,11 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from prometheus_client import CollectorRegistry
 
+from factory_gateway.actions import requested
 from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
 from factory_gateway.identity import Identities
+from factory_gateway.kube import Kube
+from factory_gateway.policy import Policy, load, shipped
 from factory_gateway.server import RunTokens, build_server
 from tests.test_identity import BOARD_TOKEN, CLAIMED, ENDED, TOKEN, FakeBoard
 
@@ -49,7 +52,8 @@ async def served(keep: float = 5.0) -> AsyncGenerator[tuple[httpx.AsyncClient, F
     board.answers[TOKEN] = CLAIMED
     board.answers[BOARD_TOKEN] = TokenAnswer("refused", "board")
     identities = Identities(board, CollectorRegistry(), keep)
-    asgi = build_server(identities, board, auth=RunTokens(identities)).http_app(path="/mcp")
+    server = build_server(identities, board, shipped(), auth=RunTokens(identities))
+    asgi = server.http_app(path="/mcp")
     async with (
         asgi.router.lifespan_context(asgi),
         httpx.AsyncClient(transport=httpx.ASGITransport(app=asgi), base_url=BASE) as client,
@@ -140,23 +144,26 @@ async def test_the_token_is_refused_once_the_claim_has_ended() -> None:
 async def test_the_tool_checks_for_itself_whatever_the_http_layer_let_through() -> None:
     board = FakeBoard()
     identities = Identities(board, CollectorRegistry())
-    server = build_server(identities, board, bearer=lambda: BOARD_TOKEN)
+    server = build_server(identities, board, shipped(), bearer=lambda: BOARD_TOKEN)
     async with Client(server) as client:
         with pytest.raises(ToolError, match="not a running run's gateway token"):
             await client.call_tool("whoami", {})
-    server = build_server(identities, board, bearer=lambda: None)
+    server = build_server(identities, board, shipped(), bearer=lambda: None)
     async with Client(server) as client:
         with pytest.raises(ToolError, match="not signed in"):
             await client.call_tool("whoami", {})
 
 
-async def test_the_tools_are_whoami_and_the_history_and_both_only_read() -> None:
+async def test_the_tools_and_which_of_them_only_read() -> None:
     board = FakeBoard()
-    server = build_server(Identities(board, CollectorRegistry()), board)
+    server = build_server(Identities(board, CollectorRegistry()), board, shipped())
     async with Client(server) as client:
         tools = await client.list_tools()
-    assert {tool.name for tool in tools} == {"whoami", "factory_history"}
-    assert all(tool.annotations and tool.annotations.read_only_hint for tool in tools)
+    assert {tool.name: tool.annotations and tool.annotations.read_only_hint for tool in tools} == {
+        "whoami": True,
+        "factory_history": True,
+        "request_action": False,
+    }
 
 
 # ---- factory_history ----
@@ -182,7 +189,7 @@ def history_server(answer: TokenAnswer = ASSESS) -> tuple[Any, FakeBoard]:
     board.answers[TOKEN] = answer
     board.history = HISTORY
     identities = Identities(board, CollectorRegistry())
-    return build_server(identities, board, bearer=lambda: TOKEN), board
+    return build_server(identities, board, shipped(), bearer=lambda: TOKEN), board
 
 
 @contextmanager
@@ -282,3 +289,228 @@ async def test_arguments_that_do_not_fit_are_not_quoted_in_a_log(
     assert board.history_asked == []
     assert "Invalid arguments for tool 'factory_history'" in caplog.text
     assert "the-widget-press" not in caplog.text
+
+
+# ---- request_action ----
+
+RUN = "20261222-work-01"
+WHY = "The press holds a stale config."
+REQUEST: dict[str, Any] = {
+    "capability": "rollout-restart",
+    "target": "widgets/deployment/press",
+    "justification": WHY,
+    "time_limit_minutes": 10,
+}
+REQUESTED: dict[str, Any] = {
+    "event": "request_action",
+    "run": RUN,
+    "stage": "work",
+    "item": "abcdefgh",
+    "capability": "rollout-restart",
+    "target": "widgets/deployment/press",
+    "outcome": "refused",
+    "recorded": True,
+}
+# A table of a test's own, which allows a work run every capability.
+AUTO = load(
+    "[work]\n"
+    'rollout-restart = { decision = "auto", max_minutes = 60 }\n'
+    'create-job = { decision = "auto", max_minutes = 60 }\n'
+    'annotate = { decision = "auto", max_minutes = 60 }\n'
+)
+
+
+@pytest.fixture
+def http_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every request any httpx client in the process sends: kube.py has no other way to the
+    cluster. The tests' own MCP client is in memory and sends none."""
+    sent: list[str] = []
+
+    async def send(_: httpx.AsyncClient, request: httpx.Request, **options: Any) -> httpx.Response:
+        sent.append(f"{request.method} {request.url}")
+        raise httpx.ConnectError("a test has no cluster")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    return sent
+
+
+def request_server(
+    policy: Policy, answer: TokenAnswer | BoardError = CLAIMED
+) -> tuple[Any, FakeBoard]:
+    board = FakeBoard()
+    board.answers[TOKEN] = answer
+    identities = Identities(board, CollectorRegistry())
+    return build_server(identities, board, policy, bearer=lambda: TOKEN), board
+
+
+async def refused(server: Any, caplog: pytest.LogCaptureFixture, **change: Any) -> str:
+    """What the run is told: the call is an error, whatever was asked."""
+    async with Client(server) as client:
+        with every_log_line(caplog), pytest.raises(ToolError) as raised:
+            await client.call_tool("request_action", REQUEST | change)
+    return str(raised.value)
+
+
+async def test_the_http_fixture_sees_a_call_to_the_cluster(http_calls: list[str]) -> None:
+    async with httpx.AsyncClient(base_url="https://10.96.0.1:443") as api:
+        with pytest.raises(httpx.ConnectError):
+            await Kube(api, lambda: "token").execute(requested("annotate", "argocd/widgets"))
+    assert len(http_calls) == 1
+
+
+async def test_a_request_against_a_never_row_is_refused_and_recorded(
+    http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(shipped())
+    told = await refused(server, caplog)
+    assert "the policy table never allows rollout-restart to the stage work" in told
+    assert "recorded on the board as wanted" in told
+    assert board.refusals == [(RUN, "rollout-restart", WHY, "widgets/deployment/press")]
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED]
+    assert WHY not in caplog.text
+
+
+@pytest.mark.parametrize("policy", [shipped(), AUTO], ids=["shipped", "auto"])
+@pytest.mark.parametrize("capability", ["delete", "scale"])
+async def test_a_capability_the_gateway_does_not_have_is_refused_and_recorded(
+    capability: str, policy: Policy, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(policy)
+    told = await refused(server, caplog, capability=capability, target="widgets/pvc/press-data")
+    assert f"the gateway has no capability '{capability}'" in told
+    assert board.refusals == [(RUN, capability, WHY, "widgets/pvc/press-data")]
+    assert http_calls == []
+    # Nothing checked the target, so it is not logged.
+    assert history_events(caplog) == [REQUESTED | {"capability": capability, "target": None}]
+    assert "press-data" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("capability", "target"),
+    [
+        ("rollout-restart", "monitoring/deployment/press"),
+        ("rollout-restart", "argocd/deployment/press"),
+        ("create-job", "velero/nightly/nightly-manual-1"),
+    ],
+)
+async def test_a_protected_namespace_is_refused_whatever_the_table_says(
+    capability: str, target: str, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO)
+    told = await refused(server, caplog, capability=capability, target=target)
+    assert "a protected namespace" in told
+    assert board.refusals == [(RUN, capability, WHY, target)]
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED | {"capability": capability, "target": None}]
+
+
+@pytest.mark.parametrize(
+    ("capability", "target"),
+    [
+        ("rollout-restart", "widgets/deployment/press"),
+        ("create-job", "widgets/nightly/nightly-manual-1"),
+        ("annotate", "argocd/widgets/hard"),
+    ],
+)
+async def test_nothing_is_granted_even_when_a_row_allows_it(
+    capability: str, target: str, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO)
+    told = await refused(server, caplog, capability=capability, target=target)
+    assert "the gateway grants nothing yet" in told
+    assert board.refusals == [(RUN, capability, WHY, target)]
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED | {"capability": capability, "target": target}]
+
+
+async def test_a_target_that_fails_its_check_is_recorded_and_not_logged(
+    http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO)
+    told = await refused(server, caplog, target="widgets/deployment/The Press")
+    assert "fails the gateway's check" in told
+    assert board.refusals == [(RUN, "rollout-restart", WHY, "widgets/deployment/The Press")]
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED | {"target": None}]
+    assert "The Press" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "keeps",
+    [
+        False,
+        BoardError("record_refusal: no route"),
+        BoardRefused(f"record_refusal: input_value='{WHY}'"),
+    ],
+    ids=["full", "unreachable", "refused"],
+)
+async def test_a_request_the_board_does_not_record_stays_refused(
+    keeps: bool | BoardError, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(shipped())
+    board.keeps = keeps
+    told = await refused(server, caplog)
+    assert "never allows" in told
+    assert "the board did not record it" in told
+    assert len(board.refusals) == 1
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED | {"recorded": False}]
+    assert WHY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [ENDED, TokenAnswer("refused", "board"), TokenAnswer("unknown"), BoardError("no route")],
+    ids=["ended", "board-token", "unknown", "unverified"],
+)
+async def test_a_caller_without_a_running_claim_asks_for_nothing(
+    answer: TokenAnswer | BoardError, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO, answer)
+    assert "not a running run's gateway token" in await refused(server, caplog)
+    assert board.refusals == []
+    assert http_calls == []
+    # identity.py logs the refused token; there is no run to write an event for.
+    assert history_events(caplog) == []
+    assert "token refused" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"run": "20261222-work-09"},
+        {"stage": "incident"},
+        {"capability": "rollout restart"},
+        {"capability": "a" * 41},
+        {"target": ""},
+        {"target": "a" * 201},
+        {"target": "widgets/deployment/press\n"},
+        {"justification": "  "},
+        {"justification": "b" * 301},
+        {"justification": f"{WHY}\nAnd more."},
+        {"justification": f"{WHY}\u2028And more."},
+        {"time_limit_minutes": 0},
+        {"time_limit_minutes": 241},
+        {"time_limit_minutes": "soon"},
+    ],
+)
+async def test_a_request_that_is_not_typed_and_bounded_is_refused_and_not_quoted(
+    change: dict[str, Any], http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO)
+    await refused(server, caplog, **change)
+    assert board.refusals == []
+    assert http_calls == []
+    assert history_events(caplog) == []
+    assert "Invalid arguments for tool 'request_action'" in caplog.text
+    assert WHY not in caplog.text
+
+
+async def test_the_longest_texts_the_board_takes_are_accepted(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    server, board = request_server(shipped())
+    longest = {"capability": "a" * 40, "target": "b" * 200, "justification": "c" * 300}
+    await refused(server, caplog, **longest, time_limit_minutes=240)
+    assert board.refusals == [(RUN, "a" * 40, "c" * 300, "b" * 200)]

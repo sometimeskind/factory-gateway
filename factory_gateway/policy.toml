@@ -1,0 +1,54 @@
+# What a factory run may be granted, by its stage and the capability (homelab#4470).
+# factory_gateway/policy.py reads it at the start; README.md, "The policy table", explains it.
+#
+#   [<stage>]
+#   <capability> = { decision = "auto" | "never", max_minutes = <1 to 240>, arguments = { … } }
+#
+# `arguments` is optional: by an argument's name, the only values it may have, for example
+# { namespace = ["widgets"], resource = ["deployment"] }. A stage or a capability with no row
+# is `never`. Every row here is `never`: the gateway grants nothing yet.
+
+[assess]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[incident]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[plan]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[work]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[review]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[deploy-check]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[retro]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[health]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }
+
+[digest]
+rollout-restart = { decision = "never", max_minutes = 15 }
+create-job = { decision = "never", max_minutes = 15 }
+annotate = { decision = "never", max_minutes = 15 }

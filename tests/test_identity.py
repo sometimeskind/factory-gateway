@@ -24,6 +24,8 @@ class FakeBoard:
         self.asked: list[str] = []
         self.history: dict[str, Any] | BoardError = {"claims": [], "items": []}
         self.history_asked: list[tuple[str, dict[str, Any]]] = []
+        self.keeps: bool | BoardError = True
+        self.refusals: list[tuple[str, str, str, str]] = []
 
     async def list_runs(self) -> list[Run]:
         return []
@@ -43,6 +45,12 @@ class FakeBoard:
         if isinstance(self.history, BoardError):
             raise self.history
         return self.history
+
+    async def record_refusal(self, run: str, capability: str, reason: str, target: str) -> bool:
+        self.refusals.append((run, capability, reason, target))
+        if isinstance(self.keeps, BoardError):
+            raise self.keeps
+        return self.keeps
 
 
 class Clock:

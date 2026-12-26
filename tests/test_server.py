@@ -531,6 +531,72 @@ async def test_a_request_that_is_not_typed_and_bounded_is_refused_and_not_quoted
     assert WHY not in caplog.text
 
 
+# A field whose text nothing but its own check would refuse, with that text to fill in.
+FREE_TEXT = pytest.mark.parametrize(
+    ("field", "capability"),
+    [("target", "web-search"), ("justification", "rollout-restart")],
+    ids=["target", "justification"],
+)
+
+
+@FREE_TEXT
+@pytest.mark.parametrize(
+    ("text", "says"),
+    [
+        (" press manual", "must not start or end with whitespace"),
+        ("press manual ", "must not start or end with whitespace"),
+        ("press manual\u00a0", "must not start or end with whitespace"),
+        ("press manual\n", "must not start or end with whitespace"),
+        ("press\tmanual", "no control or format character: it has U+0009"),
+        ("press\u200bmanual", "no control or format character: it has U+200B"),
+        ("\ufeffpress manual", "no control or format character: it has U+FEFF"),
+        ("press \u202emanual", "no control or format character: it has U+202E"),
+        ("press\u2029manual", "no control or format character: it has U+2029"),
+    ],
+    ids=["lead", "trail", "nbsp", "newline", "tab", "zero-width", "bom", "bidi", "paragraph"],
+)
+async def test_a_text_the_board_would_refuse_is_a_field_error_that_says_why(
+    field: str,
+    capability: str,
+    text: str,
+    says: str,
+    http_calls: list[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    server, board = request_server(AUTO)
+    told = await refused(server, caplog, **{"capability": capability, field: text})
+    assert says in told
+    assert board.grants == []
+    assert board.refusals == []
+    assert http_calls == []
+    assert history_events(caplog) == []
+    assert "Invalid arguments for tool 'request_action'" in caplog.text
+    assert text not in caplog.text
+
+
+@FREE_TEXT
+async def test_a_lone_surrogate_never_becomes_a_request(
+    field: str, capability: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Over HTTP, where JSON can carry one as an escape."""
+    arguments = REQUEST | {"capability": capability, field: "press \ud800 manual"}
+    call = {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {"name": "request_action", "arguments": arguments},
+    }
+    async with served() as (client, board):
+        headers = await session(client, TOKEN)
+        with every_log_line(caplog):
+            response = await client.post("/mcp", content=json.dumps(call), headers=headers)
+        answer = rpc(response)
+    assert "error" in answer or answer["result"]["isError"] is True
+    assert board.grants == []
+    assert board.refusals == []
+    assert history_events(caplog) == []
+
+
 async def test_the_longest_texts_the_board_takes_are_accepted(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

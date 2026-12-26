@@ -181,6 +181,8 @@ async def test_the_tools_and_which_of_them_only_read() -> None:
         "scale-to-zero": False,
         "suspend-cronjob": False,
         "pause-sync": False,
+        "undo_change": False,
+        "keep_change": False,
     }
 
 

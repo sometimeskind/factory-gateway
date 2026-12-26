@@ -74,7 +74,7 @@ class TokenAnswer:
 @dataclass(frozen=True)
 class Revokes:
     """What the board has for the gateway to settle, as grant IDs. Each is listed until its end
-    was sent and, for a grant with an undo, that its change is undone."""
+    was sent and, for a grant with an undo, the outcome: `undone`, or `kept` until a revoke."""
 
     # The operator revoked it.
     revoked: Collection[str] = ()

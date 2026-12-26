@@ -600,3 +600,295 @@ async def test_an_undo_the_api_may_still_turn_down_is_not_sent(cluster: Cluster)
     await cluster.refused("scale-to-zero", PRESS_ARGUMENTS)
     await cluster.grants.tick()
     assert [sent.undo for sent in cluster.board.grants] == [None]
+
+
+# ---- undone sooner, or marked to stay ----
+
+each_settle = pytest.mark.parametrize("settle", ["undo_change", "keep_change"])
+
+
+async def two_scales(cluster: Cluster) -> tuple[str, str]:
+    """The press scaled to 0 by a run, until 10:10, and by another run, until 10:30. The next
+    call is the other run's."""
+    first = await cluster.scale(minutes=10)
+    cluster.token = OTHER_TOKEN
+    cluster.now += timedelta(seconds=1)
+    return first, await cluster.scale(minutes=30)
+
+
+@each_tool
+async def test_a_run_has_its_change_undone_sooner(
+    tool: str,
+    target: str,
+    arguments: dict[str, Any],
+    path: str,
+    cluster: Cluster,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    grant = (await cluster.ask(tool, target))["grant"]
+    undo = (await cluster.call(tool, arguments))["undo"]
+    answer = await cluster.call("undo_change", {"grant": grant})
+    assert answer == {"grant": grant, "undo": undo, "outcome": "undone"}
+    # At once, without a tick.
+    assert cluster.objects == OBJECTS
+    assert cluster.calls == [f"GET {path}", f"PATCH {path}"] * 2
+    about = {
+        "run": RUN,
+        "stage": "work",
+        "item": "abcdefgh",
+        "capability": tool,
+        "target": target,
+        "grant": grant,
+    }
+    assert events(caplog)[-2:] == [
+        {"event": "undo", **about, "why": "asked", "outcome": "restored"},
+        {"event": "undo_change", **about, "outcome": "undone"},
+    ]
+    await cluster.grants.tick()
+    assert (cluster.board.grants[-1].undo, cluster.board.grants[-1].outcome) == (undo, "undone")
+    # The grant has had its one change.
+    assert "ask for a new grant" in await cluster.refused(tool, arguments)
+    assert "undone already" in await cluster.refused("undo_change", {"grant": grant})
+    assert cluster.objects == OBJECTS
+
+
+async def test_an_undo_that_was_asked_for_and_fails_is_tried_again(
+    cluster: Cluster, caplog: pytest.LogCaptureFixture
+) -> None:
+    grant = await cluster.scale()
+    cluster.fails["PATCH"] = 503
+    told = await cluster.refused("undo_change", {"grant": grant})
+    assert told.startswith("failed: ") and "tries again" in told
+    assert (events(caplog)[-1]["event"], events(caplog)[-1]["outcome"]) == ("undo_change", "failed")
+    assert (cluster.held().due, cluster.held().outcome) == ("asked", None)
+    cluster.fails.clear()
+    # It is on its way out: neither made again nor kept.
+    assert "asked for the grant's change" in await cluster.refused("scale-to-zero", PRESS_ARGUMENTS)
+    assert "asked for the grant's change" in await cluster.refused("keep_change", {"grant": grant})
+    cluster.start()
+    await cluster.grants.tick()
+    assert cluster.replicas() == 3
+    assert cluster.board.grants[-1].outcome == "undone"
+
+
+@each_tool
+async def test_a_kept_change_stays_until_the_operator_revokes_it(
+    tool: str,
+    target: str,
+    arguments: dict[str, Any],
+    path: str,
+    cluster: Cluster,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    grant = (await cluster.ask(tool, target))["grant"]
+    undo = (await cluster.call(tool, arguments))["undo"]
+    answer = await cluster.call("keep_change", {"grant": grant})
+    assert answer == {"grant": grant, "undo": undo, "outcome": "kept"}
+    assert (events(caplog)[-1]["event"], events(caplog)[-1]["outcome"]) == ("keep_change", "kept")
+    changed = copy.deepcopy(cluster.objects)
+    await cluster.grants.tick()
+    assert (cluster.board.grants[-1].undo, cluster.board.grants[-1].outcome) == (undo, "kept")
+    # Neither its expiry nor the item's close undoes it, also in another process.
+    cluster.end(grant, "expired")
+    await cluster.grants.tick()
+    cluster.end(grant, "closed")
+    cluster.start()
+    for _ in range(3):
+        await cluster.grants.tick()
+    assert cluster.objects == changed != OBJECTS
+    last = cluster.board.grants[-1]
+    assert (last.ended, last.outcome) == ("expired", "kept")
+    # The board was told of the outcome and of the end once each.
+    assert [sent.outcome for sent in cluster.board.grants] == [None, "kept", "kept"]
+    cluster.board.closed = []
+    cluster.end(grant, "revoked")
+    await cluster.grants.tick()
+    assert cluster.objects == OBJECTS
+    assert (cluster.held().outcome, cluster.board.grants[-1].outcome) == ("undone", "undone")
+    assert (events(caplog)[-1]["why"], events(caplog)[-1]["outcome"]) == ("revoked", "restored")
+
+
+async def test_a_change_kept_when_the_item_closes_stays(cluster: Cluster) -> None:
+    grant = await cluster.scale()
+    await cluster.call("keep_change", {"grant": grant})
+    cluster.end(grant, "closed")
+    for _ in range(2):
+        await cluster.grants.tick()
+    assert cluster.replicas() == 0
+    last = cluster.board.grants[-1]
+    assert (last.ended, last.outcome) == ("claim-ended", "kept")
+
+
+async def test_a_run_may_undo_what_it_kept(cluster: Cluster) -> None:
+    grant = await cluster.scale()
+    await cluster.call("keep_change", {"grant": grant})
+    # A second call under the grant says that no undo is due.
+    assert (await cluster.call("scale-to-zero", PRESS_ARGUMENTS))["undone_at"] is None
+    # Marked twice is marked once.
+    assert (await cluster.call("keep_change", {"grant": grant}))["outcome"] == "kept"
+    cluster.end(grant, "expired")
+    await cluster.grants.tick()
+    assert (await cluster.call("undo_change", {"grant": grant}))["outcome"] == "undone"
+    assert cluster.replicas() == 3
+    await cluster.grants.tick()
+    assert cluster.board.grants[-1].outcome == "undone"
+
+
+@each_end
+async def test_a_change_that_is_due_is_not_kept(why: str, cluster: Cluster) -> None:
+    grant = await cluster.scale()
+    # No tick between the end and the call: the call reads the clock and the board itself.
+    cluster.end(grant, why)
+    told = await cluster.refused("keep_change", {"grant": grant})
+    assert told.startswith("refused: ")
+    assert cluster.held().outcome is None
+    await cluster.grants.tick()
+    assert cluster.replicas() == 3
+
+
+async def test_a_change_is_not_kept_while_the_board_or_the_table_does_not_allow_it(
+    cluster: Cluster,
+) -> None:
+    grant = await cluster.scale()
+    cluster.board.revoked = BoardError("no route")
+    told = await cluster.refused("keep_change", {"grant": grant})
+    assert "could not be asked for the revokes" in told
+    cluster.board.revoked = []
+    cluster.start(shipped())
+    assert "never allows scale-to-zero" in await cluster.refused("keep_change", {"grant": grant})
+    assert cluster.held().outcome is None
+    # The table does not stop an undo.
+    assert (await cluster.call("undo_change", {"grant": grant}))["outcome"] == "undone"
+
+
+@each_settle
+async def test_a_run_settles_its_own_changes_only(
+    settle: str, cluster: Cluster, caplog: pytest.LogCaptureFixture
+) -> None:
+    grant = await cluster.scale()
+    cluster.token = OTHER_TOKEN
+    for asked_for in (grant, "never-a-grant"):
+        told = await cluster.refused(settle, {"grant": asked_for})
+        assert "your run has no grant with this ID" in told
+        event = events(caplog)[-1]
+        assert (event["event"], event["grant"], event["outcome"]) == (settle, None, "refused")
+    # Nor once its claim has ended.
+    cluster.token = TOKEN
+    cluster.board.answers[TOKEN] = ENDED
+    assert "the claim may have ended" in await cluster.refused(settle, {"grant": grant})
+    assert (events(caplog)[-1]["run"], events(caplog)[-1]["outcome"]) == (RUN, "refused")
+    assert (cluster.replicas(), cluster.held().due, cluster.held().outcome) == (0, None, None)
+
+
+@each_settle
+async def test_a_grant_with_no_change_has_nothing_to_settle(settle: str, cluster: Cluster) -> None:
+    unused = (await cluster.ask("scale-to-zero", PRESS))["grant"]
+    assert "nothing that has an undo" in await cluster.refused(settle, {"grant": unused})
+    restart = (await cluster.ask("rollout-restart", PRESS))["grant"]
+    assert "nothing that has an undo" in await cluster.refused(settle, {"grant": restart})
+    assert cluster.calls == []
+
+
+@each_settle
+async def test_what_the_store_does_not_take_is_not_settled(
+    settle: str, cluster: Cluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grant = await cluster.scale()
+
+    def full(self: Store, grant: Grant) -> None:
+        raise StoreError("OSError")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Store, "save", full)
+        told = await cluster.refused(settle, {"grant": grant})
+    assert told.startswith("refused: ") and "could not be stored" in told
+    assert (cluster.replicas(), cluster.held().due, cluster.held().outcome) == (0, None, None)
+
+
+async def test_a_sooner_undo_waits_for_another_grant(cluster: Cluster) -> None:
+    first, _ = await two_scales(cluster)
+    cluster.token = TOKEN
+    assert (await cluster.call("undo_change", {"grant": first}))["outcome"] == "waiting"
+    await cluster.grants.tick()
+    assert cluster.replicas() == 0
+    assert "asked for the grant's change" in await cluster.refused("scale-to-zero", PRESS_ARGUMENTS)
+    cluster.now += timedelta(minutes=30)
+    await cluster.grants.tick()
+    assert cluster.replicas() == 3
+    assert [grant.outcome for grant in cluster.all_held()] == ["undone", "undone"]
+
+
+async def test_a_change_one_grant_keeps_stays_for_every_grant_that_made_it(
+    cluster: Cluster,
+) -> None:
+    first, second = await two_scales(cluster)
+    await cluster.call("keep_change", {"grant": second})
+    await cluster.grants.tick()
+    assert [grant.outcome for grant in cluster.all_held()] == [None, "kept"]
+    # The first is due, and the target is not put back under the second. The board gets an
+    # outcome for it, or it would list it as closed for ever.
+    cluster.end(first, "closed")
+    for _ in range(3):
+        await cluster.grants.tick()
+    assert cluster.replicas() == 0
+    assert [grant.outcome for grant in cluster.all_held()] == ["kept", "kept"]
+    assert [sent.outcome for sent in cluster.board.grants if sent.id == first][-1] == "kept"
+    assert len([sent for sent in cluster.board.grants if sent.outcome]) == 2
+    # It stayed by the second one's word, so it goes with that.
+    cluster.board.closed = []
+    assert (await cluster.call("undo_change", {"grant": second}))["outcome"] == "undone"
+    assert cluster.replicas() == 3
+    assert [grant.outcome for grant in cluster.all_held()] == ["undone", "undone"]
+
+
+@pytest.mark.parametrize("which", [0, 1])
+async def test_a_revoke_of_any_of_its_grants_undoes_a_kept_change(
+    which: int, cluster: Cluster
+) -> None:
+    grants = await two_scales(cluster)
+    await cluster.call("keep_change", {"grant": grants[1]})
+    cluster.now += timedelta(minutes=30)
+    await cluster.grants.tick()
+    assert (cluster.replicas(), [each.outcome for each in cluster.all_held()]) == (0, ["kept"] * 2)
+    cluster.board.revoked = [grants[which]]
+    await cluster.grants.tick()
+    assert cluster.replicas() == 3
+    assert [each.outcome for each in cluster.all_held()] == ["undone", "undone"]
+
+
+async def test_a_kept_change_that_was_replaced_since_does_not_hold_a_later_one(
+    cluster: Cluster, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept = await cluster.scale()
+    await cluster.call("keep_change", {"grant": kept})
+    cluster.now += timedelta(minutes=20)
+    await cluster.grants.tick()
+    # Someone scaled the press up again.
+    cluster.objects[SCALE] = {"kind": "Scale", "spec": {"replicas": 5}}
+    cluster.token = OTHER_TOKEN
+    later = await cluster.scale()
+    replaced = events(caplog)[-2]
+    assert (replaced["event"], replaced["grant"]) == ("undo", kept)
+    assert (replaced["why"], replaced["outcome"]) == ("replaced", "not-needed")
+    assert [grant.before for grant in cluster.all_held()] == [{"replicas": 3}, {"replicas": 5}]
+    cluster.now += timedelta(minutes=10)
+    await cluster.grants.tick()
+    assert cluster.replicas() == 5
+    assert {sent.id: sent.outcome for sent in cluster.board.grants} == {
+        kept: "undone",
+        later: "undone",
+    }
+
+
+async def test_a_later_change_of_a_target_that_is_kept_leaves_it_so(cluster: Cluster) -> None:
+    kept = await cluster.scale()
+    await cluster.call("keep_change", {"grant": kept})
+    cluster.now += timedelta(minutes=20)
+    await cluster.grants.tick()
+    cluster.token = OTHER_TOKEN
+    await cluster.scale()
+    assert [grant.before for grant in cluster.all_held()] == [{"replicas": 3}] * 2
+    cluster.now += timedelta(minutes=10)
+    await cluster.grants.tick()
+    assert cluster.replicas() == 0
+    assert [grant.outcome for grant in cluster.all_held()] == ["kept", "kept"]

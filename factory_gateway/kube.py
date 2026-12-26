@@ -157,7 +157,7 @@ class Kube:
             if error.status == 404:
                 return False
             raise
-        if _stands(change, before) or not _stands(change, now):
+        if stands(change, before) or not stands(change, now):
             return False
         spec = before
         if isinstance(change, PauseSync):
@@ -214,7 +214,7 @@ def _object_of(change: Change) -> tuple[str, str]:
             return f"{base}/applications/{change.application}", "Application"
 
 
-def _stands(change: Change, spec: dict[str, Any]) -> bool:
+def stands(change: Change, spec: dict[str, Any]) -> bool:
     """Whether this part of a spec, as `read` answers it, is what the change makes of it."""
     match change:
         case ScaleToZero():

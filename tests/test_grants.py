@@ -27,7 +27,7 @@ from factory_gateway.server import build_server
 from factory_gateway.store import Grant, Store, StoreError
 from tests.test_identity import CLAIMED, ENDED, TOKEN, FakeBoard
 from tests.test_kube import CRONJOB
-from tests.test_server import AUTO, RUN, WHY
+from tests.test_server import AUTO, NO_WEB, RUN, WHY
 
 NOW = datetime(2026, 12, 22, 10, 0, 0, 700_000, tzinfo=UTC)
 OTHER_TOKEN = "gateway-token-of-another-run-0123456789abcd"
@@ -86,6 +86,7 @@ class World:
         self.api_answer: httpx.Response | Exception | None = None
         self.queries: list[str] = []
         self.metrics_answer: httpx.Response | Exception = sample("3")
+        self.fetcher = NO_WEB
         self.start()
 
     def start(self, policy: Policy = AUTO) -> None:
@@ -112,6 +113,7 @@ class World:
             self.grants,
             self.approvals,
             kube,
+            self.fetcher,
             bearer=lambda: self.token,
         )
 
@@ -252,7 +254,7 @@ async def test_an_allowed_web_fetch_gets_a_grant_that_holds_the_whole_url(
     assert world.board.refusals == []
     [event] = events(caplog)
     assert (event["outcome"], event["grant"], event["target"]) == ("granted", grant.id, url)
-    # Nothing fetches yet. The grant ends as any does, with nothing to undo.
+    # The grant ends as any does, with nothing to undo.
     world.now += timedelta(minutes=10)
     await world.grants.tick()
     assert world.ends_sent() == [(grant.id, "expired")]

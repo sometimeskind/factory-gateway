@@ -26,6 +26,7 @@ from factory_gateway.policy import Policy, load, shipped
 from factory_gateway.prometheus import Prometheus
 from factory_gateway.server import RunTokens, build_server
 from factory_gateway.store import Store
+from factory_gateway.web import Fetcher
 from tests.test_identity import BOARD_TOKEN, CLAIMED, ENDED, TOKEN, FakeBoard
 
 BASE = "http://gateway.test"
@@ -52,6 +53,14 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def no_connection() -> httpx.AsyncBaseTransport:
+    raise AssertionError("a test has no internet")
+
+
+# For a server whose web-fetch is not what is tested. test_web.py has its own.
+NO_WEB = Fetcher(no_connection)
+
+
 def built(identities: Identities, board: FakeBoard, policy: Policy, **options: Any) -> Any:
     """The server on an empty store. Its way to the cluster is a real client's, which the
     `http_calls` fixture sees."""
@@ -62,7 +71,7 @@ def built(identities: Identities, board: FakeBoard, policy: Policy, **options: A
         httpx.AsyncClient(base_url="http://prometheus.example:9090"), CollectorRegistry()
     )
     approvals = Approvals(store, board, grants, policy, prometheus)
-    return build_server(identities, board, policy, grants, approvals, kube, **options)
+    return build_server(identities, board, policy, grants, approvals, kube, NO_WEB, **options)
 
 
 @asynccontextmanager
@@ -191,6 +200,7 @@ async def test_the_tools_and_which_of_them_only_read() -> None:
         "scale-to-zero": False,
         "suspend-cronjob": False,
         "pause-sync": False,
+        "web-fetch": True,
         "undo_change": False,
         "keep_change": False,
     }

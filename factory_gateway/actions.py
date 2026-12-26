@@ -66,8 +66,8 @@ Query = Annotated[str, StringConstraints(min_length=1, max_length=MAX_WEB_TARGET
 # have no item verb.
 VERBS = ("rollout restart", "create job", "annotate")
 
-# What a run may ask of the web (homelab#4556). Nothing fetches or searches yet: these have a
-# check and a policy row, and no tool.
+# What a run may ask of the web (homelab#4556). web.py fetches. Nothing searches yet: a search has
+# a check and a policy row, and no tool.
 WEB_FETCH, WEB_SEARCH = "web-fetch", "web-search"
 WEB_CAPABILITIES = (WEB_FETCH, WEB_SEARCH)
 

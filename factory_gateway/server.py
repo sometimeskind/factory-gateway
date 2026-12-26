@@ -113,8 +113,9 @@ def build_server(
     bearer: Callable[[], str | None] = _bearer,
 ) -> FastMCP[Any]:
     """The MCP server. `kube` is its way to the cluster, and `act` below the one place that
-    uses it; a change that has an undo goes through `grants`. `auth` is RunTokens(identities) in production; `bearer` reads the caller's token
-    for a tool's own check, and a test passes its own."""
+    uses it; a change that has an undo goes through `grants`. `auth` is RunTokens(identities) in
+    production; `bearer` reads the caller's token for a tool's own check, and a test passes its
+    own."""
     mcp: FastMCP[Any] = FastMCP("factory-gateway", instructions=INSTRUCTIONS, auth=auth)
 
     async def caller() -> RunIdentity:

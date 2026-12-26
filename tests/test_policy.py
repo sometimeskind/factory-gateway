@@ -69,7 +69,7 @@ def test_a_web_search_row_can_only_be_never() -> None:
         load(f"[work]\nweb-search = {{ {ROW} }}")
     with pytest.raises(PolicyError, match=r"work\.web-search can only be never"):
         load('[work]\nweb-search = { decision = "approver", max_minutes = 10 }')
-    table =load('[work]\nweb-search = { decision = "never", max_minutes = 10 }')
+    table = load('[work]\nweb-search = { decision = "never", max_minutes = 10 }')
     query = requested("web-search", "how to oil a press")
     assert NEVER in str(table.refusal("work", "web-search", query, 10))
 

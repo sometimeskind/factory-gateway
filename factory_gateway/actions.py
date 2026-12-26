@@ -24,6 +24,8 @@ Subdomain = Annotated[
     str, StringConstraints(max_length=253, pattern=rf"^{_DNS_LABEL}(\.{_DNS_LABEL})*$")
 ]
 
+# What the operator's `run` may do. A run's capabilities are more: the last three below have no
+# item verb.
 VERBS = ("rollout restart", "create job", "annotate")
 
 # What a run may ask for (homelab#4470), by the name the policy table and the board use: the
@@ -33,10 +35,13 @@ CAPABILITIES = {
     "rollout-restart": ("rollout restart", ("namespace", "resource", "name")),
     "create-job": ("create job", ("namespace", "cronjob", "job")),
     "annotate": ("annotate", ("namespace", "application")),
+    "scale-to-zero": ("scale to zero", ("namespace", "resource", "name")),
+    "suspend-cronjob": ("suspend cronjob", ("namespace", "cronjob")),
+    "pause-sync": ("pause sync", ("namespace", "application")),
 }
 
 # homelab#3712: no request of the gateway's is admitted in these. `argocd` is among them
-# but for the refresh annotation on an Application, the one thing the gateway does there.
+# but for an Application's refresh annotation and sync policy, all the gateway changes there.
 PROTECTED_NAMESPACES = frozenset(
     {
         "argocd",
@@ -102,9 +107,40 @@ class Annotate(_Action):
         return f"application/{self.application}"
 
 
+class ScaleToZero(_Action):
+    verb: Literal["scale to zero"]
+    namespace: Label
+    # A DaemonSet has no replica count.
+    resource: Literal["deployment", "statefulset"]
+    name: Subdomain
+
+
+class SuspendCronJob(_Action):
+    verb: Literal["suspend cronjob"]
+    namespace: Label
+    cronjob: Subdomain
+
+
+class PauseSync(_Action):
+    """Argo CD's automated sync of one Application, taken off."""
+
+    verb: Literal["pause sync"]
+    namespace: Label
+    application: Subdomain
+
+
 Action = RolloutRestart | CreateJob | Annotate
+# What replaces a value that the gateway puts back later (homelab#4545). For a run only.
+Change = ScaleToZero | SuspendCronJob | PauseSync
+Requested = Action | Change
 _ACTION: TypeAdapter[Action] = TypeAdapter(
     Annotated[RolloutRestart | CreateJob | Annotate, Field(discriminator="verb")]
+)
+_REQUESTED: TypeAdapter[Requested] = TypeAdapter(
+    Annotated[
+        RolloutRestart | CreateJob | Annotate | ScaleToZero | SuspendCronJob | PauseSync,
+        Field(discriminator="verb"),
+    ]
 )
 
 
@@ -127,16 +163,16 @@ def parse(fields: Any) -> Action:
         raise Refused(
             f"the gateway does not run {shown!r}: only rollout restart, create job and annotate"
         )
-    return _checked(action)
+    return _checked(_ACTION, action)
 
 
-def requested(capability: str, target: str) -> Action:
+def requested(capability: str, target: str) -> Requested:
     """The action a run asks for by a capability and a target, or Refused with the reason.
     The same check as an item's action, the protected namespaces included."""
     if capability not in CAPABILITIES:
+        *most, last = CAPABILITIES
         raise Refused(
-            f"the gateway has no capability {capability!r}: "
-            "only rollout-restart, create-job and annotate"
+            f"the gateway has no capability {capability!r}: only {', '.join(most)} and {last}"
         )
     verb, names = CAPABILITIES[capability]
     parts: list[str] = target.split("/")
@@ -147,17 +183,17 @@ def requested(capability: str, target: str) -> Action:
     if len(parts) != len(names):
         shape = "/".join(f"<{name}>" for name in names)
         raise Refused(f"the target fails the gateway's check: {capability} takes {shape}")
-    return _checked(action | dict(zip(names, parts, strict=True)))
+    return _checked(_REQUESTED, action | dict(zip(names, parts, strict=True)))
 
 
-def called(capability: str, arguments: dict[str, Any]) -> Action:
+def called(capability: str, arguments: dict[str, Any]) -> Requested:
     """The action one of the action tools was called for (homelab#4504), or Refused with the
     reason. The same check again, the protected namespaces included."""
     verb, _ = CAPABILITIES[capability]
-    return _checked(arguments | {"verb": verb})
+    return _checked(_REQUESTED, arguments | {"verb": verb})
 
 
-def target_of(capability: str, action: Action) -> str:
+def target_of(capability: str, action: Requested) -> str:
     """The target a request names this action by: `requested` turns it back into the action."""
     _, names = CAPABILITIES[capability]
     parts = [str(getattr(action, name)) for name in names]
@@ -166,18 +202,23 @@ def target_of(capability: str, action: Action) -> str:
     return "/".join(parts)
 
 
-def _checked(action: dict[str, Any]) -> Action:
-    """The action, once every field and its namespace passed."""
+def _checked[A: Requested](known: TypeAdapter[A], action: dict[str, Any]) -> A:
+    """The action, as one of the known ones, once every field and its namespace passed."""
     try:
-        parsed = _ACTION.validate_python(action)
+        parsed = known.validate_python(action)
     except ValidationError as error:
         raise Refused(f"the action fails the gateway's check: {first_error(error)}") from None
-    if isinstance(parsed, Annotate):
-        if parsed.namespace != ARGOCD_NAMESPACE:
-            raise Refused("the gateway refreshes Applications in argocd only")
-    elif parsed.namespace in PROTECTED_NAMESPACES:
-        raise Refused(f"the gateway does not act in {parsed.namespace}, a protected namespace")
+    _check_namespace(parsed)
     return parsed
+
+
+def _check_namespace(action: Requested) -> None:
+    if isinstance(action, Annotate | PauseSync):
+        if action.namespace != ARGOCD_NAMESPACE:
+            does = "refreshes" if isinstance(action, Annotate) else "pauses the sync of"
+            raise Refused(f"the gateway {does} Applications in argocd only")
+    elif action.namespace in PROTECTED_NAMESPACES:
+        raise Refused(f"the gateway does not act in {action.namespace}, a protected namespace")
 
 
 def first_error(error: ValidationError) -> str:

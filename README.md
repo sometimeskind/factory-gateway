@@ -8,10 +8,11 @@ result on the item. No agent holds its credential, and it runs no `kubectl` bina
 It also serves the factory's runs an MCP that knows which run is calling
 ([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). Three of that MCP's
 tools touch nothing on the cluster: `whoami`, `factory_history` and `request_action`
-([A run's request](#a-runs-request)). The other three, `rollout-restart`, `create-job` and
-`annotate`, each make one kind of call there, and only under a grant
-([The action tools](#the-action-tools)). Every row of the shipped policy table is `never`, so
-today no run gets one.
+([A run's request](#a-runs-request)). The other six each make one kind of call there, and only
+under a grant ([The action tools](#the-action-tools)): `rollout-restart`, `create-job` and
+`annotate`, and `scale-to-zero`, `suspend-cronjob` and `pause-sync`, whose change the gateway
+undoes later ([The undo](#the-undo)). Every row of the shipped policy table is `never`, so today
+no run gets one.
 
 ## What it runs
 
@@ -22,6 +23,18 @@ For the operator's `run`, and for a run's call under a grant:
 | `rollout restart` | Strategic merge patch of the pod template's `kubectl.kubernetes.io/restartedAt` on a Deployment, StatefulSet or DaemonSet | `patch` on those |
 | `create job` | Read the CronJob, then create a Job from its `jobTemplate`, owned by the CronJob and annotated `cronjob.kubernetes.io/instantiate: manual`, as `kubectl create job --from` does | `get` cronjobs, `create` jobs |
 | `annotate` | JSON merge patch of `argocd.argoproj.io/refresh` (`normal` or `hard`) on an Application in `argocd` | `patch` applications, in `argocd` only |
+
+For a run's call under a grant only, never for the operator's `run` (homelab#4545). Each reads
+the object first, to know what to put back, and the undo makes the same two calls again:
+
+| Tool | The calls | API group, resource and verbs it needs |
+|------|-----------|----------------------------------------|
+| `scale-to-zero` | Read the scale subresource, then JSON merge patch its `spec.replicas` to 0 | `apps`: `deployments/scale` and `statefulsets/scale`, `get` and `patch`. Nothing on the workloads themselves |
+| `suspend-cronjob` | Read the CronJob, then JSON merge patch `spec.suspend` to `true` | `batch`: `cronjobs`, `get` and `patch` |
+| `pause-sync` | Read the Application, then JSON merge patch `spec.syncPolicy.automated` away | `argoproj.io`: `applications`, `get` and `patch`, in `argocd` only |
+
+homelab's RBAC does not grant all of these yet (chunk 3 of homelab#4533). Until it does, the API
+refuses the read or the write, and the tool changes nothing.
 
 Nothing else. `delete` was dropped from the first path (homelab#3241, 2026-12-10): the board
 refuses `run` on a `delete` item, and so does the gateway.
@@ -106,24 +119,27 @@ until its role's allowlist admits it (chunk 6).
 
 | Field | Holds |
 |-------|-------|
-| `capability` | `rollout-restart`, `create-job` or `annotate`. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
+| `capability` | One of the six below. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
 | `target` | One line, at most 200 characters, its parts split by `/` (below) |
 | `justification` | Why the run needs it: one line, at most 300 characters |
-| `time_limit_minutes` | From 1 to 240 |
+| `time_limit_minutes` | From 1 to 240. For a change with an undo it is also how long the change stands |
 
 | Capability | Target |
 |------------|--------|
 | `rollout-restart` | `<namespace>/<deployment, statefulset or daemonset>/<name>` |
 | `create-job` | `<namespace>/<cronjob>/<name of the new Job>` |
 | `annotate` | `argocd/<application>`, or `argocd/<application>/hard` for a hard refresh |
+| `scale-to-zero` | `<namespace>/<deployment or statefulset>/<name>` |
+| `suspend-cronjob` | `<namespace>/<cronjob>` |
+| `pause-sync` | `argocd/<application>` |
 
 The run and its stage are the board's answer for the token, asked at the call. The gateway then
 checks, in this order, and the first that fails is the reason the run gets:
 
 1. It has the capability.
 2. The target passes the check that an item's action passes ([The rules](#the-rules)). A
-   protected namespace is refused here, whatever the policy table says; a refresh in `argocd`
-   is the one exception.
+   protected namespace is refused here, whatever the policy table says; an Application's refresh
+   and its sync pause, both in `argocd` only, are the exceptions.
 3. The policy table allows it, for as long as it asks.
 4. The store and the board take the grant.
 
@@ -165,14 +181,16 @@ rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace
 
 - `decision` is `auto` or `never`. A stage or a capability with no row is `never`.
 - `max_minutes` is the longest time limit a request may have, from 1 to 240.
-- `arguments` is optional. It lists, by an argument's name, the only values it may have:
-  `namespace`, `resource` and `name`; `namespace`, `cronjob` and `job`; `namespace`,
-  `application` and `hard` (`true` or `false`).
+- `arguments` is optional. It lists, by an argument's name, the only values it may have. The
+  names are the parts of the capability's target: `namespace`, `resource` and `name` for
+  `rollout-restart` and `scale-to-zero`; `namespace`, `cronjob` and, for `create-job` only,
+  `job`; `namespace`, `application` and, for `annotate` only, `hard` (`true` or `false`).
 - Any other decision (`approver` waits for chunk 4 of homelab#3699), capability, key or
   argument is refused when the table is loaded. The gateway loads it before it reads its
   settings, and a table that is refused or missing stops it with status 1.
 - Each call under a grant asks the table of the running image again, with the grant's own time
-  limit. So a row that is narrowed or set to `never` also stops the grants made before.
+  limit. So a row that is narrowed or set to `never` also stops the grants made before. It does
+  not stop the undo of a change that was made.
 
 ## Grants
 
@@ -188,27 +206,81 @@ revoke it (`factory-board`'s README, "What the gateway granted").
 | `justification` | The run's own |
 | `granted_by` | The policy row, `policy <stage>.<capability>` |
 | `granted_at`, `minutes`, `expires` | When it was made, the time the run asked for, and when that is over, in whole seconds rounded down |
-| `undo` | How to undo the action: `null`, since none of the three has an undo |
-| `recorded`, `ended`, `settled` | Whether the board has it, why it ended, and whether nothing is left to send |
+| `before`, `undo` | What was there before a change that has an undo, whole, and the same as one line for the board. `null` until the change is made, and always for the other three capabilities |
+| `due`, `outcome`, `told` | Why the change is to be undone, `undone` once it is, and how much of that the board has |
+| `recorded`, `ended`, `settled` | Whether the board has it, why it ended, and whether the board took the end or refused the grant |
 
 - **It works only once the board has it**, since the operator could not see or revoke it before.
   Every poll sends again what the board could not be reached for. One that the board answers
   with an error is dropped, and the request is refused.
 - **It may be used more than once** while it lasts, on its own target. A plain refresh and a
-  hard one are two targets.
+  hard one are two targets. Once its change was undone it works no more, since the board keeps
+  one undo and one outcome a grant.
 
 **How it ends**, for good, and whichever comes first:
 
 | `ended` | When |
 |---------|------|
 | `expired` | Its time is over |
-| `revoked` | The operator revoked it on the board. The gateway reads the revokes (`list_revokes`) at each action call, and every poll while a grant is live |
-| `claim-ended` | The board answered, for a token of that run, that its claim has ended |
+| `revoked` | The operator revoked it on the board. The gateway reads the revokes (`list_revokes`) at each action call, and every poll while a grant is live or a change stands |
+| `claim-ended` | The board answered, for a token of that run, that its claim has ended, or it lists the grant under `closed`: the item the run held has closed |
 
 The gateway can't ask the board about a claim by the run's ID, only by its token. When a run
-goes away without another call, its grant shows as live until it expires. Nothing can use it
-meanwhile: each call needs the run's token and a claim that runs. An end is sent to the board
-once, with `record_grant` and `ended`, and again every poll while the board can't be reached.
+goes away without another call and its item stays open, its grant shows as live until it expires.
+Nothing can use it meanwhile: each call needs the run's token and a claim that runs. An end is
+sent to the board once, with `record_grant` and `ended`, and again every poll while the board
+can't be reached.
+
+### The undo
+
+`scale-to-zero`, `suspend-cronjob` and `pause-sync` each replace one value, and the gateway puts
+the earlier one back (homelab#4545).
+
+**The earlier value** is the replica count, `spec.suspend`, or the whole `spec.syncPolicy`.
+
+- It is read and stored before the change is made. If it can't be read or stored, the call is
+  refused and nothing is changed.
+- The board gets one line of at most 300 characters with the next poll, for example
+  `spec.replicas back to 3`. The whole value stays in the gateway's store.
+- A target has one earlier value for as long as a change of the gateway's stands on it. A second
+  call does not replace it, and a second grant that changes the same target takes it over.
+- If the API turns the change down (a 4xx), there is nothing to undo and the value is dropped.
+  After any other failure the change may have been made, so its undo stands.
+
+**The change is undone**, and the board is sent the outcome `undone`:
+
+| `due` | When |
+|-------|------|
+| `expired` | The grant's time is over, whether or not the grant ended before |
+| `revoked` | The operator revoked the grant, also after it ended |
+| `closed` | The board lists the grant under `closed` |
+
+- **The claim's end alone undoes nothing.** The item's next run may still need the change, which
+  then stands until one of the three.
+- **When more than one grant changed the target**, it is put back once each of them is due. A
+  revoke does not wait: it puts the target back at once, and the change of every one of them is
+  then `undone`.
+- **An undo that fails is tried again every poll**, also by the next process, and also while the
+  board can't be reached. Each failure logs a `[GATEWAY]` line with the grant.
+- **Only the gateway's own value is replaced.** The undo reads the object first. If the count is
+  no longer 0, the CronJob no longer suspended, or the automated sync back, something else has
+  set it since, and that stays. The same holds for an object that is gone. Of a sync policy only
+  `automated` is put back, since nothing else of it was changed.
+
+Each undo writes one JSON line per grant, and the same in the store:
+
+```json
+{"event": "undo", "run": "20261222-work-01", "stage": "work", "item": "abcdefgh",
+ "capability": "scale-to-zero", "target": "widgets/deployment/press",
+ "grant": "8796a5b4c3d2e1f0", "why": "expired", "outcome": "restored"}
+```
+
+`outcome` is `restored`, or `not-needed` when there was nothing to put back.
+
+**Argo CD undoes these changes too.** Its self-heal puts a count or a `suspend` back to what git
+says, so the run pauses the Application's sync first. An Application that an ApplicationSet
+makes is rewritten by it, sync policy included, unless the ApplicationSet leaves that field alone
+(`ignoreApplicationDifferences`).
 
 ### The store
 
@@ -217,11 +289,12 @@ restart:
 
 - `grants/<id>.json` holds one grant each. It is replaced whole, and none is deleted. One that
   can't be read at the start is logged and not honoured.
-- `events.jsonl` holds a line per request and per action call: the event as it is logged, and
-  its time under `at`.
+- `events.jsonl` holds a line per request, per action call and per undo: the event as it is
+  logged, and its time under `at`.
 
 A grant the store does not take is not made. A token is never written there. If the store is
-lost, no run has a grant any more.
+lost, no run has a grant any more, and the gateway undoes none of the changes that stood: the
+board still shows each one's `undo`, for the operator.
 
 ## The action tools
 
@@ -230,20 +303,27 @@ lost, no run has a grant any more.
 | `rollout-restart` | `namespace`, `resource` (`deployment`, `statefulset` or `daemonset`), `name` | `<namespace>/<resource>/<name>` |
 | `create-job` | `namespace`, `cronjob`, `job` (the new Job's name) | `<namespace>/<cronjob>/<job>` |
 | `annotate` | `application`, `hard` (default `false`) | `argocd/<application>`, with `/hard` when `hard` is `true` |
+| `scale-to-zero` | `namespace`, `resource` (`deployment` or `statefulset`), `name` | `<namespace>/<resource>/<name>` |
+| `suspend-cronjob` | `namespace`, `cronjob` | `<namespace>/<cronjob>` |
+| `pause-sync` | `application` | `argocd/<application>` |
 
 These are the names a role's allowlist admits (homelab#4421, chunk 6). There is no `delete`
 tool and none that takes a command. Each makes the call of the same name under
-[What it runs](#what-it-runs), once, and never tries it again.
+[What it runs](#what-it-runs), once, and never tries it again. The last three also answer with
+the `undo` and with when it comes at the latest (`undone_at`), unless another grant changes the
+same target ([The undo](#the-undo)).
 
-Every call is checked in full, in this order, and one that fails calls nothing on the cluster:
+Every call is checked in full, in this order, and one that fails changes nothing on the cluster:
 
 1. The run's claim runs, as the board says now.
 2. The arguments pass the check that an item's action passes, protected namespaces included.
 3. The run has a grant for this capability and this target, which the board has, which has not
    ended and is not among the revokes the board lists now.
 4. The policy table still allows it.
+5. For a change with an undo, the earlier value was read and stored. The changes and the undos
+   are made one at a time.
 
-When the board can't be asked, the call is refused. An error that starts with `refused` called
+When the board can't be asked, the call is refused. An error that starts with `refused` changed
 nothing. One that starts with `failed` says that the API refused the call or that it did not
 complete, in which case it may have taken effect.
 
@@ -256,7 +336,7 @@ complete, in which case it may have taken effect.
  "outcome": "succeeded"}
 ```
 
-- `outcome` is `succeeded`, `failed` or `refused`. Only a `refused` one called nothing.
+- `outcome` is `succeeded`, `failed` or `refused`. Only a `refused` one changed nothing for sure.
 - `call` is the call's own ID, since one grant may be used more than once.
 - `target` is `null` when the arguments failed their check. `grant` and `granted_by` are `null`
   when the run has no grant for the target, and name the latest when it has one that does not

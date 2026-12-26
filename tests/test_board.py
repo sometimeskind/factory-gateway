@@ -11,7 +11,7 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
-from factory_gateway.board import BoardError, BoardRefused, McpBoard, Run, TokenAnswer
+from factory_gateway.board import BoardError, BoardRefused, McpBoard, Revokes, Run, TokenAnswer
 from factory_gateway.store import Grant
 
 
@@ -319,14 +319,15 @@ def holding(answer: Any) -> tuple[McpBoard, list[dict[str, Any]]]:
         granted_by: str,
         expires: str,
         ended: str | None = None,
+        undo: str | None = None,
+        outcome: str | None = None,
     ) -> Any:
         if isinstance(answer, Exception):
             raise answer
         facts = (grant, run, capability, target, justification, granted_by, expires)
         kept: dict[str, Any] = dict(zip(SENT, facts, strict=True))
-        if ended is not None:
-            kept["ended"] = ended
-        sent.append(kept)
+        later = {"ended": ended, "undo": undo, "outcome": outcome}
+        sent.append(kept | {name: value for name, value in later.items() if value is not None})
         return answer
 
     @server.tool
@@ -343,6 +344,18 @@ async def test_a_grant_is_sent_with_its_facts_and_with_its_end_once_it_has_one()
     assert await board.record_grant(GRANT) == "live"
     await board.record_grant(GRANT.model_copy(update={"ended": "claim-ended"}))
     assert sent == [SENT, SENT | {"ended": "claim-ended"}]
+
+
+async def test_a_change_s_undo_and_outcome_are_sent_once_the_grant_has_them() -> None:
+    board, sent = holding({"status": "updated", "grant": GRANT.id, "state": "live"})
+    changed = GRANT.model_copy(
+        update={"before": {"replicas": 3}, "undo": "spec.replicas back to 3", "due": "closed"}
+    )
+    await board.record_grant(changed)
+    await board.record_grant(changed.model_copy(update={"outcome": "undone"}))
+    # What was there before stays in the gateway's store: the board gets the one line.
+    undo = {"undo": "spec.replicas back to 3"}
+    assert sent == [SENT | undo, SENT | undo | {"outcome": "undone"}]
 
 
 async def test_the_board_says_when_the_grant_was_revoked() -> None:
@@ -367,12 +380,22 @@ async def test_an_answer_to_a_grant_that_can_t_be_read_is_an_error(
 
 
 async def test_the_revokes_are_read_as_grant_ids() -> None:
-    assert await holding({"grants": []})[0].list_revokes() == []
-    assert await holding({"grants": [GRANT.id, "other"]})[0].list_revokes() == [GRANT.id, "other"]
+    none: dict[str, Any] = {"grants": [], "closed": []}
+    assert await holding(none)[0].list_revokes() == Revokes([], [])
+    both = {"grants": [GRANT.id, "other"], "closed": ["third"]}
+    assert await holding(both)[0].list_revokes() == Revokes([GRANT.id, "other"], ["third"])
 
 
 @pytest.mark.parametrize(
-    "answer", [{}, {"grants": "none"}, {"grants": [GRANT.id, 7]}, ToolError("no")]
+    "answer",
+    [
+        {},
+        {"grants": "none", "closed": []},
+        {"grants": [GRANT.id, 7], "closed": []},
+        {"grants": []},
+        {"grants": [], "closed": [7]},
+        ToolError("no"),
+    ],
 )
 async def test_revokes_the_gateway_can_t_read_are_an_error(answer: Any) -> None:
     with pytest.raises(BoardError):

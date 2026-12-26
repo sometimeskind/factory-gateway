@@ -18,7 +18,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
-from factory_gateway.actions import CAPABILITIES, Action, first_error
+from factory_gateway.actions import CAPABILITIES, Requested, first_error
 
 # The longest time limit a run may ask for and a row may allow.
 MAX_MINUTES = 240
@@ -49,7 +49,7 @@ class Policy:
 
     rows: Mapping[str, Mapping[str, Row]]
 
-    def refusal(self, stage: str, capability: str, action: Action, minutes: int) -> str | None:
+    def refusal(self, stage: str, capability: str, action: Requested, minutes: int) -> str | None:
         """Why the table does not allow this action to a run of this stage; None when a row
         allows it."""
         row = self.rows.get(stage, {}).get(capability)

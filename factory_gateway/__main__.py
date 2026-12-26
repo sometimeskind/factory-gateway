@@ -68,7 +68,7 @@ async def serve(settings: Settings, policy: Policy) -> None:
         board = McpBoard(board_client)
         kube = Kube(api, lambda: token_file.read_text().strip())
         gateway = Gateway(board, kube, Metrics(REGISTRY))
-        grants = Grants(Store(settings.store_dir), board)
+        grants = Grants(Store(settings.store_dir), board, kube)
         # The runs' MCP, on its own port: nothing but a run's gateway token gets past its
         # HTTP layer. uvicorn takes SIGTERM for itself while it serves and hands it on when
         # it has stopped, so its end, however it came, also ends the poll loop.

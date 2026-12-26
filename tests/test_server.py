@@ -16,7 +16,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from prometheus_client import CollectorRegistry
 
-from factory_gateway.actions import requested
+from factory_gateway.actions import Annotate
 from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
 from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
@@ -53,9 +53,9 @@ def bearer(token: str) -> dict[str, str]:
 def built(identities: Identities, board: FakeBoard, policy: Policy, **options: Any) -> Any:
     """The server on an empty store. Its way to the cluster is a real client's, which the
     `http_calls` fixture sees."""
-    api = httpx.AsyncClient(base_url="https://10.96.0.1:443")
-    grants = Grants(Store(Path(tempfile.mkdtemp())), board)
-    return build_server(identities, board, policy, grants, Kube(api, lambda: "token"), **options)
+    kube = Kube(httpx.AsyncClient(base_url="https://10.96.0.1:443"), lambda: "token")
+    grants = Grants(Store(Path(tempfile.mkdtemp())), board, kube)
+    return build_server(identities, board, policy, grants, kube, **options)
 
 
 @asynccontextmanager
@@ -178,6 +178,9 @@ async def test_the_tools_and_which_of_them_only_read() -> None:
         "rollout-restart": False,
         "create-job": False,
         "annotate": False,
+        "scale-to-zero": False,
+        "suspend-cronjob": False,
+        "pause-sync": False,
     }
 
 
@@ -333,6 +336,9 @@ AUTO = load(
     'rollout-restart = { decision = "auto", max_minutes = 60 }\n'
     'create-job = { decision = "auto", max_minutes = 60 }\n'
     'annotate = { decision = "auto", max_minutes = 60 }\n'
+    'scale-to-zero = { decision = "auto", max_minutes = 60 }\n'
+    'suspend-cronjob = { decision = "auto", max_minutes = 60 }\n'
+    'pause-sync = { decision = "auto", max_minutes = 60 }\n'
 )
 
 
@@ -369,8 +375,9 @@ async def refused(server: Any, caplog: pytest.LogCaptureFixture, **change: Any) 
 
 async def test_the_http_fixture_sees_a_call_to_the_cluster(http_calls: list[str]) -> None:
     async with httpx.AsyncClient(base_url="https://10.96.0.1:443") as api:
+        refresh = Annotate(verb="annotate", namespace="argocd", application="widgets")
         with pytest.raises(httpx.ConnectError):
-            await Kube(api, lambda: "token").execute(requested("annotate", "argocd/widgets"))
+            await Kube(api, lambda: "token").execute(refresh)
     assert len(http_calls) == 1
 
 
@@ -408,6 +415,8 @@ async def test_a_capability_the_gateway_does_not_have_is_refused_and_recorded(
         ("rollout-restart", "monitoring/deployment/press"),
         ("rollout-restart", "argocd/deployment/press"),
         ("create-job", "velero/nightly/nightly-manual-1"),
+        ("scale-to-zero", "postgres/statefulset/press"),
+        ("suspend-cronjob", "velero/nightly"),
     ],
 )
 async def test_a_protected_namespace_is_refused_whatever_the_table_says(

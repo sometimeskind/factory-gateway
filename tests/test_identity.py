@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from prometheus_client import CollectorRegistry
 
-from factory_gateway.board import BoardError, Run, TokenAnswer
+from factory_gateway.board import BoardError, Revokes, Run, TokenAnswer
 from factory_gateway.identity import Identities, RunIdentity, TokenRefused
 from factory_gateway.store import Grant
 
@@ -31,6 +31,7 @@ class FakeBoard:
         self.state: str | BoardError = "live"
         self.grants: list[Grant] = []
         self.revoked: list[str] | BoardError = []
+        self.closed: list[str] = []
         self.revokes_read = 0
 
     async def list_runs(self) -> list[Run]:
@@ -64,11 +65,11 @@ class FakeBoard:
             raise self.state
         return grant.ended or self.state
 
-    async def list_revokes(self) -> list[str]:
+    async def list_revokes(self) -> Revokes:
         self.revokes_read += 1
         if isinstance(self.revoked, BoardError):
             raise self.revoked
-        return self.revoked
+        return Revokes(self.revoked, self.closed)
 
 
 class Clock:

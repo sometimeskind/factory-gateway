@@ -26,8 +26,8 @@ class StoreError(Exception):
 
 
 class Grant(BaseModel):
-    """What one run may do, on what and until when. Its facts never change; the last three
-    fields say how far it has come."""
+    """What one run may do, on what and until when. Its facts never change; the fields from
+    `before` on say how far it has come."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -45,13 +45,22 @@ class Grant(BaseModel):
     # The time limit the run asked for, which the current table is asked about at each call.
     minutes: int
     expires: AwareDatetime
-    # How to undo the action: none of the three has one.
+
+    # What was there before a change that has an undo (homelab#4545), as kube.py read it: whole,
+    # and stored before the change is made. None while nothing was changed under the grant.
+    before: dict[str, Any] | None = None
+    # The same as the one line the board is sent. Set and taken back with `before`.
     undo: str | None = None
+    # Why the change is to be undone, from when that is known until it is done.
+    due: Literal["expired", "revoked", "closed"] | None = None
+    outcome: Literal["undone"] | None = None
+    # How much of the change the board has been sent: its undo, then its outcome.
+    told: Literal["undo", "undone"] | None = None
 
     # The board has it, so the operator can see it and revoke it.
     recorded: bool = False
     ended: Literal["expired", "revoked", "claim-ended"] | None = None
-    # Nothing is left to send: the board took its end, or refused it.
+    # The board took its end, or refused it: only its change may be left to send.
     settled: bool = False
 
 

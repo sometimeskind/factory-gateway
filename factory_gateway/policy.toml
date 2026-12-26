@@ -8,48 +8,78 @@
 # { namespace = ["widgets"], resource = ["deployment"] }. A stage or a capability with no row
 # is `never`. Every row here is `never`, so no run gets a grant. A change here also decides
 # about the grants already made: each call under one asks this table again.
+#
+# For scale-to-zero, suspend-cronjob and pause-sync, `max_minutes` is also how long the change
+# may stand: the gateway undoes it when the grant expires.
 
 [assess]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [incident]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [plan]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [work]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [review]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [deploy-check]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [retro]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [health]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }
 
 [digest]
 rollout-restart = { decision = "never", max_minutes = 15 }
 create-job = { decision = "never", max_minutes = 15 }
 annotate = { decision = "never", max_minutes = 15 }
+scale-to-zero = { decision = "never", max_minutes = 15 }
+suspend-cronjob = { decision = "never", max_minutes = 15 }
+pause-sync = { decision = "never", max_minutes = 15 }

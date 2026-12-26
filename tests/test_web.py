@@ -45,6 +45,7 @@ from tests.test_server import RUN, WHY, every_log_line
 PUBLIC, ELSEWHERE = "93.184.216.34", "151.101.1.1"
 URL = "https://example.com/press"
 PAGE = "Oil the press once a week."
+PAGE_BYTES = PAGE.encode()
 
 NOT_PUBLIC = {
     "loopback": "127.0.0.1",
@@ -86,7 +87,7 @@ class Body(httpx.AsyncByteStream):
 
 
 def page(
-    body: bytes | Body = PAGE.encode(),
+    body: bytes | Body = PAGE_BYTES,
     content_type: str | None = "text/plain",
     status: int = 200,
     encoding: str | None = None,
@@ -576,7 +577,7 @@ async def test_a_body_is_not_decompressed_beyond_1_mib(site: Site) -> None:
 
 
 async def test_a_compressed_page_is_read(site: Site) -> None:
-    small = gzip.compress(PAGE.encode())
+    small = gzip.compress(PAGE_BYTES)
     fetcher = Fetcher(lambda: site, site.resolve)
     site.answers[URL] = page(Body([small[:9], small[9:]]), encoding="gzip")
     fetched = await fetcher.fetch(URL)
@@ -629,7 +630,7 @@ async def test_text_json_and_xml_are_returned(content_type: str, site: Site) -> 
     ],
 )
 async def test_any_other_content_type_is_not_read(content_type: str | None, site: Site) -> None:
-    body = Body([PAGE.encode()])
+    body = Body([PAGE_BYTES])
     site.answers[URL] = page(body, content_type=content_type)
     failed = await not_fetched(Fetcher(lambda: site, site.resolve))
     assert failed.reason == "the answer's content type is not text, JSON or XML"

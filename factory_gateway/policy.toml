@@ -2,7 +2,11 @@
 # factory_gateway/policy.py reads it at the start; README.md, "The policy table", explains it.
 #
 #   [<stage>]
-#   <capability> = { decision = "auto" | "never", max_minutes = <1 to 240>, arguments = { … } }
+#   <capability> = { decision = "auto" | "approver" | "never", max_minutes = <1 to 240>,
+#                    arguments = { … } }
+#
+# `auto` grants at once, and `approver` leaves the request pending until an approver run gives
+# its verdict (homelab#4558).
 #
 # `arguments` is optional: by an argument's name, the only values it may have, for example
 # { namespace = ["widgets"], resource = ["deployment"] }. A stage or a capability with no row

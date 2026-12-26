@@ -25,6 +25,8 @@ class Settings:
     api_server: str
     # Where the grants and the events are kept (store.py): a volume that outlives the pod.
     store_dir: Path
+    # Where the metric values an approver sees are read (prometheus.py), without a path.
+    prometheus_url: str
     poll_seconds: float = 5.0
     metrics_port: int = 9090
     # The MCP for factory runs (homelab#3991). "" binds every address of both families
@@ -52,11 +54,16 @@ class Settings:
         store_dir = Path(_required(env, "FACTORY_GATEWAY_STORE_DIR"))
         if not store_dir.is_absolute():
             raise ConfigError("FACTORY_GATEWAY_STORE_DIR must be an absolute path")
+        prometheus_url = _required(env, "FACTORY_GATEWAY_PROMETHEUS_URL")
+        parts = urlsplit(prometheus_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ConfigError("FACTORY_GATEWAY_PROMETHEUS_URL must be an http:// or https:// URL")
         return cls(
             board_url=board_url,
             board_token=token,
             api_server=f"https://{host}:{port}",
             store_dir=store_dir,
+            prometheus_url=prometheus_url,
             poll_seconds=_number(env, "FACTORY_GATEWAY_POLL_SECONDS", 5.0, 1.0, 300.0),
             metrics_port=int(_number(env, "FACTORY_GATEWAY_METRICS_PORT", 9090, 1024, 65535)),
             mcp_host=env.get("FACTORY_GATEWAY_MCP_HOST", "").strip(),

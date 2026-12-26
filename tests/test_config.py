@@ -12,6 +12,7 @@ ENV = {
     "KUBERNETES_SERVICE_HOST": "10.96.0.1",
     "KUBERNETES_SERVICE_PORT": "443",
     "FACTORY_GATEWAY_STORE_DIR": "/var/lib/factory-gateway",
+    "FACTORY_GATEWAY_PROMETHEUS_URL": "http://prometheus.example:9090",
 }
 
 
@@ -20,6 +21,7 @@ def test_the_settings_and_their_defaults() -> None:
     assert settings.board_url == "https://board-ext.prins.id/mcp"
     assert settings.api_server == "https://10.96.0.1:443"
     assert settings.store_dir == Path("/var/lib/factory-gateway")
+    assert settings.prometheus_url == "http://prometheus.example:9090"
     assert (settings.poll_seconds, settings.metrics_port) == (5.0, 9090)
     assert (settings.mcp_host, settings.mcp_port, settings.token_keep_seconds) == ("", 8000, 5.0)
 
@@ -69,6 +71,9 @@ def test_the_poll_and_port_can_be_set() -> None:
         ({"KUBERNETES_SERVICE_HOST": ""}, "KUBERNETES_SERVICE_HOST"),
         ({"FACTORY_GATEWAY_STORE_DIR": ""}, "STORE_DIR is not set"),
         ({"FACTORY_GATEWAY_STORE_DIR": "store"}, "an absolute path"),
+        ({"FACTORY_GATEWAY_PROMETHEUS_URL": ""}, "PROMETHEUS_URL is not set"),
+        ({"FACTORY_GATEWAY_PROMETHEUS_URL": "prometheus:9090"}, "PROMETHEUS_URL must be an http"),
+        ({"FACTORY_GATEWAY_PROMETHEUS_URL": "http://"}, "PROMETHEUS_URL must be an http"),
         ({"FACTORY_GATEWAY_POLL_SECONDS": "0"}, "between 1 and 300"),
         ({"FACTORY_GATEWAY_POLL_SECONDS": "soon"}, "not a number"),
         ({"FACTORY_GATEWAY_METRICS_PORT": "80"}, "between 1024 and 65535"),

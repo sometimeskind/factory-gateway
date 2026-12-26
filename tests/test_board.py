@@ -11,7 +11,15 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
-from factory_gateway.board import BoardError, BoardRefused, McpBoard, Revokes, Run, TokenAnswer
+from factory_gateway.board import (
+    BoardError,
+    BoardRefused,
+    McpBoard,
+    Opened,
+    Revokes,
+    Run,
+    TokenAnswer,
+)
 from factory_gateway.store import Grant
 
 
@@ -400,3 +408,93 @@ async def test_the_revokes_are_read_as_grant_ids() -> None:
 async def test_revokes_the_gateway_can_t_read_are_an_error(answer: Any) -> None:
     with pytest.raises(BoardError):
         await holding(answer)[0].list_revokes()
+
+
+# ---- open_approver and withdraw_approver ----
+
+ITEM = {"id": "apprv001", "kind": "approver", "open": True}
+LABELS = {"alertname": "PressStuck", "namespace": "widgets", "severity": "critical"}
+
+
+def approving(answer: Any) -> tuple[McpBoard, list[tuple[str, ...]]]:
+    server: FastMCP[Any] = FastMCP("board")
+    asked: list[tuple[str, ...]] = []
+
+    @server.tool
+    async def open_approver(request: str, run: str) -> Any:  # pyright: ignore[reportUnusedFunction]
+        asked.append((request, run))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    @server.tool
+    async def withdraw_approver(item_id: str) -> Any:  # pyright: ignore[reportUnusedFunction]
+        asked.append((item_id,))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return mcp_board(server), asked
+
+
+@pytest.mark.parametrize(
+    ("status", "is_open"), [("opened", True), ("already open", True), ("closed", False)]
+)
+async def test_an_approver_item_is_opened_for_a_request(status: str, is_open: bool) -> None:
+    board, asked = approving({"status": status, "item": ITEM, "labels": LABELS})
+    assert await board.open_approver("r1", "20261222-work-01") == Opened(
+        "apprv001", is_open, LABELS
+    )
+    assert asked == [("r1", "20261222-work-01")]
+
+
+async def test_only_the_three_alert_labels_are_taken() -> None:
+    more = LABELS | {"summary": "the press is stuck", "description": "a line of its log"}
+    board, _ = approving({"status": "opened", "item": ITEM, "labels": more})
+    assert (await board.open_approver("r1", "20261222-work-01")).labels == LABELS
+    board, _ = approving({"status": "opened", "item": ITEM, "labels": {}})
+    assert (await board.open_approver("r1", "20261222-work-01")).labels == {}
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        None,
+        "critical",
+        {"severity": 1},
+        {"severity": ""},
+        {"alertname": "a\nb"},
+        {"alertname": "a" * 201},
+    ],
+)
+async def test_labels_that_can_t_be_read_still_come_with_the_item(labels: Any) -> None:
+    """The item is open, so the gateway has to know it to withdraw it."""
+    board, _ = approving({"status": "opened", "item": ITEM, "labels": labels})
+    assert await board.open_approver("r1", "20261222-work-01") == Opened("apprv001", True, None)
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind"),
+    [
+        ({}, BoardError),
+        ({"status": "fine", "item": ITEM, "labels": {}}, BoardError),
+        ({"status": "opened", "item": {"id": "ABC"}, "labels": {}}, BoardError),
+        ({"status": "opened", "item": "apprv001", "labels": {}}, BoardError),
+        (ToolError("no claim was made for the run"), BoardRefused),
+    ],
+)
+async def test_an_answer_about_an_approver_item_that_can_t_be_read_is_an_error(
+    answer: Any, kind: type[BoardError]
+) -> None:
+    board, _ = approving(answer)
+    with pytest.raises(kind):
+        await board.open_approver("r1", "20261222-work-01")
+    with pytest.raises(kind):
+        await board.withdraw_approver("apprv001")
+
+
+@pytest.mark.parametrize("status", ["withdrawn", "already closed"])
+async def test_an_approver_item_is_withdrawn_by_its_id(status: str) -> None:
+    board, asked = approving({"status": status, "item": ITEM})
+    await board.withdraw_approver("apprv001")
+    assert asked == [("apprv001",)]

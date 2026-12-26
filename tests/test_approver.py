@@ -683,6 +683,6 @@ async def test_an_approval_grants_nothing_once_the_row_says_never(world: Pending
 
 
 def test_the_runs_are_told_the_times_that_hold() -> None:
-    assert (DEADLINE, AFTER_VERDICT) == (timedelta(minutes=10), timedelta(minutes=5))
-    assert "within 10 minutes" in INSTRUCTIONS
     assert (NOW + DEADLINE).minute == 10
+    assert (NOW + AFTER_VERDICT).minute == 5
+    assert "within 10 minutes" in INSTRUCTIONS

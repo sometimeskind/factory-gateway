@@ -360,10 +360,11 @@ async def test_a_change_s_undo_and_outcome_are_sent_once_the_grant_has_them() ->
         update={"before": {"replicas": 3}, "undo": "spec.replicas back to 3", "due": "closed"}
     )
     await board.record_grant(changed)
-    await board.record_grant(changed.model_copy(update={"outcome": "undone"}))
+    for outcome in ("kept", "undone"):
+        await board.record_grant(changed.model_copy(update={"outcome": outcome}))
     # What was there before stays in the gateway's store: the board gets the one line.
-    undo = {"undo": "spec.replicas back to 3"}
-    assert sent == [SENT | undo, SENT | undo | {"outcome": "undone"}]
+    undone = SENT | {"undo": "spec.replicas back to 3"}
+    assert sent == [undone, undone | {"outcome": "kept"}, undone | {"outcome": "undone"}]
 
 
 async def test_the_board_says_when_the_grant_was_revoked() -> None:

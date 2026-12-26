@@ -27,6 +27,10 @@ alone does not undo it: the item's next run may still need it.
   every grant that changed it is due, or at once when the operator revokes one of them.
 - An undo is tried again each tick until it is done. It needs neither the board nor the store,
   but the board is told of it, and both are caught up later.
+- The run that made a change may have it undone sooner, or mark it to stay (`kept`): its expiry
+  and the item's close then leave it, and only a revoke or the run itself undoes it. A target
+  that one grant keeps stays changed for every grant that changed it, so those are `kept` too
+  once they are due.
 """
 
 from __future__ import annotations
@@ -42,20 +46,23 @@ from typing import Any
 from factory_gateway.actions import Change, Refused, requested
 from factory_gateway.board import LIVE, Board, BoardError, BoardRefused, Revokes
 from factory_gateway.identity import RunIdentity
-from factory_gateway.kube import ApiError, Kube, undo_line
+from factory_gateway.kube import ApiError, Kube, stands, undo_line
 from factory_gateway.store import Grant, Store, StoreError
 
 log = logging.getLogger(__name__)
 events = logging.getLogger("factory_gateway.events")
 
 EXPIRED, REVOKED, CLAIM_ENDED = "expired", "revoked", "claim-ended"
-# A change's own: its run's item has closed, and it was taken back.
-CLOSED, UNDONE = "closed", "undone"
+# A change's own. Why it is undone: its run's item has closed, its run asked for it, or something
+# else had replaced a kept one. And what came of it: it is to stay, or it was taken back.
+CLOSED, ASKED, REPLACED = "closed", "asked", "replaced"
+KEPT, UNDONE = "kept", "undone"
 _WHY_ENDED = {
     EXPIRED: "the grant has expired",
     REVOKED: "the operator revoked the grant",
     CLAIM_ENDED: "the claim the grant was made under has ended",
 }
+_NOT_STORED = "what is there now could not be stored, so nothing was changed: try again"
 
 
 class NotGranted(Exception):
@@ -75,6 +82,10 @@ class Unusable(Exception):
         self.grant = grant
 
 
+class NotUndone(Exception):
+    """An undo that a run asked for did not succeed. The next tick tries it again."""
+
+
 class Grants:
     def __init__(
         self,
@@ -88,8 +99,9 @@ class Grants:
         self._kube = kube
         self._now = now
         self._held = {grant.id: grant for grant in store.load()}
-        # Held from the check of a grant until its change is made, and while changes are undone.
-        # Without it an undo could run between a change's read and its write.
+        # Held from the check of a grant until its change is made, kept or undone, and while
+        # changes that are due are undone. Without it an undo could run between a change's read
+        # and its write.
         self.changing = asyncio.Lock()
 
     async def make(
@@ -142,16 +154,8 @@ class Grants:
     async def usable(self, run: str, capability: str, target: str) -> Grant:
         """The grant that lets this run do this now, with the revokes read from the board
         now. Raises Unusable when there is none, or when the board can't be asked."""
-        try:
-            revokes = await self._board.list_revokes()
-        except BoardError as error:
-            log.warning("[GATEWAY] run=%s the revokes could not be read: %s", run, kind(error))
-            held = self._matching(run, capability, target)
-            raise Unusable(
-                "the board could not be asked for the revokes: try again",
-                held[-1] if held else None,
-            ) from None
-        self._settle(revokes)
+        held = self._matching(run, capability, target)
+        revokes = await self._revokes_now(run, held[-1] if held else None)
         # Nothing is awaited from here on: what is checked is what is so when this returns.
         held = self._matching(run, capability, target)
         reason = "your run has no grant for this capability and target: ask with request_action"
@@ -165,20 +169,19 @@ class Grants:
     async def hold(self, grant: Grant, change: Change) -> Grant:
         """Store what is there before a change under this usable grant, and answer with the
         grant that has it. The caller holds `changing` and then makes the change. Raises
-        Unusable when the value could not be read or stored: then nothing may be changed."""
+        Unusable when the value could not be read or stored: then nothing may be changed.
+
+        A kept change may be long gone by now: something else has set the value since. It is
+        then over, so that its old value is not taken for this one's, nor this change for one
+        that is to stay."""
         if grant.undo is not None:
             return grant
-        before = next(
-            (
-                other.before
-                for other in self._standing()
-                if (other.capability, other.target) == (grant.capability, grant.target)
-            ),
-            None,
-        )
-        if before is None:
+        others = self._on(grant.capability, grant.target)
+        kept = [other for other in others if other.outcome == KEPT]
+        before = others[0].before if others else None
+        if before is None or kept:
             try:
-                before = await self._kube.read(change)
+                now = await self._kube.read(change)
             except ApiError as error:
                 raise Unusable(
                     f"what is there now could not be read, so nothing was changed: {error.line}",
@@ -194,10 +197,15 @@ class Grants:
             why_not = self._why_not(self._held[grant.id], ())
             if why_not is not None:
                 raise Unusable(why_not, grant)
+            if before is None:
+                before = now
+            elif not stands(change, now):
+                if not all([self._undone(other, REPLACED, wrote=False) for other in kept]):
+                    raise Unusable(_NOT_STORED, grant)
+                left = self._on(grant.capability, grant.target)
+                before = (left[0].before if left else None) or now
         if not self._change(grant, before=before, undo=undo_line(change, before)):
-            raise Unusable(
-                "what is there now could not be stored, so nothing was changed: try again", grant
-            )
+            raise Unusable(_NOT_STORED, grant)
         return self._held[grant.id]
 
     async def change(self, grant: Grant, change: Change, *, first: bool) -> str:
@@ -210,6 +218,41 @@ class Grants:
             if first and error.refused:
                 self._change(grant, before=None, undo=None)
             raise
+
+    def changed(self, run: str, grant_id: str) -> Grant:
+        """The run's own grant of this ID, whose change stands or may. The caller holds
+        `changing`. Raises Unusable for any other grant."""
+        grant = self._held.get(grant_id)
+        if grant is None or grant.run != run:
+            raise Unusable("your run has no grant with this ID", None)
+        if grant.undo is None:
+            raise Unusable("nothing that has an undo was changed under the grant", grant)
+        if grant.outcome == UNDONE:
+            raise Unusable("the change made under the grant is undone already", grant)
+        return grant
+
+    async def keep(self, grant: Grant) -> None:
+        """Mark the change made under this grant (`changed`) to stay. The grant has to work
+        still: a change that is due is not kept. Raises Unusable when it is not kept."""
+        revokes = await self._revokes_now(grant.run, grant)
+        why_not = self._why_not(self._held[grant.id], revokes.revoked)
+        if why_not is not None:
+            raise Unusable(why_not, grant)
+        if not self._change(grant, outcome=KEPT):
+            raise Unusable("that the change is to stay could not be stored: try again", grant)
+
+    async def undo_now(self, grant: Grant) -> bool:
+        """Undo the change made under this grant (`changed`), a kept one too. False when it
+        waits for another grant that holds the same change. Raises Unusable when the request
+        could not be stored, and NotUndone when the change could not be undone yet."""
+        if grant.due is None and not self._change(grant, due=ASKED):
+            raise Unusable("the request could not be stored, so nothing was undone", grant)
+        # No revokes are read: they could only make another change due, and the next tick does.
+        holders = self._on(grant.capability, grant.target)
+        done = await self._finish({each.id: self._why_due(each, Revokes()) for each in holders})
+        if done is False:
+            raise NotUndone
+        return done is True
 
     def claim_ended(self, run: str) -> None:
         """The board said that this run's claim has ended: so do its grants."""
@@ -259,13 +302,33 @@ class Grants:
         """The grants whose change stands, or may: stored, and not undone. Ended ones too."""
         return [g for g in self._held.values() if g.undo is not None and g.outcome != UNDONE]
 
+    def _on(self, capability: str, target: str) -> list[Grant]:
+        """Those of them that changed this target."""
+        return [g for g in self._standing() if (g.capability, g.target) == (capability, target)]
+
+    async def _revokes_now(self, run: str, grant: Grant | None) -> Revokes:
+        """What the board says now, with the grants it says are over ended. Raises Unusable,
+        about this grant, when it can't be asked."""
+        try:
+            revokes = await self._board.list_revokes()
+        except BoardError as error:
+            log.warning("[GATEWAY] run=%s the revokes could not be read: %s", run, kind(error))
+            raise Unusable(
+                "the board could not be asked for the revokes: try again", grant
+            ) from None
+        self._settle(revokes)
+        return revokes
+
     def _why_due(self, grant: Grant, revokes: Revokes) -> str | None:
         """Why the grant's change is to be undone; None while it may stand. A revoke counts
-        above the others, since it does not wait for another grant's change."""
+        above the others, since it does not wait for another grant's change. A grant that is
+        due and `kept` is so by another's word (`_finish`), and goes when that one does."""
         if REVOKED in (grant.due, grant.ended) or grant.id in revokes.revoked:
             return REVOKED
         if grant.due is not None:
             return grant.due
+        if grant.outcome == KEPT:
+            return None
         if grant.id in revokes.closed:
             return CLOSED
         return EXPIRED if self._now() >= grant.expires else None
@@ -284,12 +347,29 @@ class Grants:
                     self._change(grant, due=why)
                 targets.setdefault((grant.capability, grant.target), {})[grant.id] = why
             for whys in targets.values():
-                if REVOKED in whys.values() or None not in whys.values():
-                    await self._put_back(whys)
+                await self._finish(whys)
 
-    async def _put_back(self, whys: dict[str, str | None]) -> None:
-        """Put one target back, for the grants that changed it, and why each is due: None for
-        one that is not, whose change goes with another's revoke."""
+    async def _finish(self, whys: dict[str, str | None]) -> bool | None:
+        """Undo the change of one target, unless a grant still holds it. `whys` has every grant
+        that changed the target and why each is due: None for one that is not. Whether it was
+        undone; None when it stands for another grant."""
+        if REVOKED in whys.values() or None not in whys.values():
+            return await self._put_back(whys)
+        if any(why is None and self._held[each].outcome == KEPT for each, why in whys.items()):
+            for grant_id, why in whys.items():
+                grant = self._held[grant_id]
+                if (
+                    why is not None
+                    and grant.outcome is None
+                    and self._change(grant, due=why, outcome=KEPT)
+                ):
+                    # The board lists a grant whose item has closed until it has an outcome.
+                    log.info("[GATEWAY] grant=%s its change is kept by another grant", grant_id)
+        return None
+
+    async def _put_back(self, whys: dict[str, str | None]) -> bool:
+        """Put one target back, for the grants that changed it. One that is not due goes with
+        another's revoke. False when it failed."""
         grants = [self._held[grant_id] for grant_id in whys]
         first = grants[0]
         try:
@@ -305,11 +385,16 @@ class Grants:
                 first.id,
                 type(error).__name__ if status is None else f"the API answered {status}",
             )
-            return
+            return False
         for grant in grants:
-            if not self._change(grant, outcome=UNDONE) and not wrote:
-                # The next tick finds nothing to put back either, and marks it then.
-                continue
+            self._undone(grant, whys[grant.id] or REVOKED, wrote=wrote)
+        return True
+
+    def _undone(self, grant: Grant, why: str, *, wrote: bool) -> bool:
+        """Mark the grant's change as undone, with its event. `wrote` says whether anything had
+        to be put back. Whether the store took it."""
+        stored = self._change(grant, outcome=UNDONE)
+        if stored or wrote:
             self.write_event(
                 {
                     "event": "undo",
@@ -319,10 +404,12 @@ class Grants:
                     "capability": grant.capability,
                     "target": grant.target,
                     "grant": grant.id,
-                    "why": whys[grant.id] or REVOKED,
+                    "why": why,
                     "outcome": "restored" if wrote else "not-needed",
                 }
             )
+        # Otherwise the next tick finds nothing to put back either, and marks it then.
+        return stored
 
     def _matching(self, run: str, capability: str, target: str) -> list[Grant]:
         """The run's grants for this, the oldest first."""
@@ -345,6 +432,8 @@ class Grants:
         if grant.outcome == UNDONE:
             # The board keeps one undo and one outcome per grant: another change needs its own.
             return "the change made under the grant was undone: ask for a new grant"
+        if grant.due == ASKED:
+            return "your run asked for the grant's change to be undone: ask for a new grant"
         return None
 
     def _settle(self, revokes: Revokes) -> None:

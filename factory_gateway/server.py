@@ -19,6 +19,9 @@ The others each make one kind of call on the cluster (homelab#4504): `rollout-re
 earlier one was answered: the claim and the revokes with the board, then the arguments, the
 grant, its expiry and the policy table here. A call that fails any check changes nothing on the
 cluster.
+
+Two more are about a change that the run has made with one of the last three: `undo_change` has
+it undone now, and `keep_change` marks it to stay.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ import json
 import logging
 import secrets
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from typing import Annotated, Any
 
@@ -42,6 +45,7 @@ from factory_gateway.actions import (
     MAX_WEB_TARGET,
     Change,
     Refused,
+    Requested,
     called,
     longest_target,
     requested,
@@ -60,7 +64,7 @@ from factory_gateway.approver import (
 )
 from factory_gateway.board import Board, BoardError, BoardRefused
 from factory_gateway.gateway import FAILED, OK, OUTCOMES, REFUSED, attempt, execute
-from factory_gateway.grants import Grants, NotGranted, Unusable
+from factory_gateway.grants import KEPT, UNDONE, Grants, NotGranted, NotUndone, Unusable
 from factory_gateway.identity import Identities, RunIdentity, TokenRefused
 from factory_gateway.kube import Kube
 from factory_gateway.policy import MAX_MINUTES, Policy
@@ -85,7 +89,8 @@ decides on it within 10 minutes, and you poll request_outcome with the request's
 says granted or refused. rollout-restart, create-job, annotate, scale-to-zero, \
 suspend-cronjob and pause-sync each do their action, and only under such a grant. The gateway \
 undoes what the last three changed when the grant expires, when your item closes or when the \
-operator revokes the grant.
+operator revokes the grant. undo_change undoes such a change of yours sooner. keep_change marks it \
+to stay: then only a revoke or your own undo_change undoes it.
 
 If you are an approver run, you have two tools here and no other: approval_request reads the one \
 request that your item names, and approval_verdict gives your one verdict on it, approve or \
@@ -97,6 +102,9 @@ Text = Annotated[str, Field(max_length=200)]
 # An action tool's argument. actions.py checks what it holds, so that a bad one is a refused
 # call with its event, not a call that never came to the tool.
 Argument = Annotated[str, Field(max_length=253)]
+GrantId = Annotated[
+    str, Field(max_length=64, description="the ID of the grant you made the change under")
+]
 NOT_RUNNING = "this token is not a running run's gateway token: the claim may have ended"
 NOT_FOR_APPROVER = "an approver run has approval_request and approval_verdict, and no other tool"
 
@@ -472,7 +480,8 @@ def build_server(
     ) -> dict[str, Any]:
         """For an approver run: your verdict on the one request that your item names, `approve`
         or `refuse`. It counts once and can't be changed. An approval lets the asking run do that
-        one action on that one target, for the time it asked for. When you are in doubt, refuse.
+        one action on that one target, for the time it asked for. A change by scale-to-zero,
+        suspend-cronjob or pause-sync it may also mark to stay. When you are in doubt, refuse.
         Then close your item as finished: the verdict goes to the gateway only."""
         who = await approver("approval_verdict")
         try:
@@ -487,6 +496,31 @@ def build_server(
         if verdict == APPROVE and request.why is not None:
             raise ToolError(f"refused: {request.why}")
         return {"request": request.id, "verdict": verdict}
+
+    async def acting(event: dict[str, Any]) -> RunIdentity:
+        """The run that calls, asked of the board now, and no approver run. The event names it,
+        also when its claim has ended and the call is refused."""
+        try:
+            who = await identities.of(bearer() or "", fresh=True)
+        except TokenRefused as refused:
+            if refused.who is not None:
+                event.update(run=refused.who.run, stage=refused.who.stage, item=refused.who.item)
+            raise ToolError(f"refused: {NOT_RUNNING}") from None
+        event.update(run=who.run, stage=who.stage, item=who.item)
+        if who.stage == APPROVER_STAGE:
+            raise ToolError(f"refused: {NOT_FOR_APPROVER}")
+        return who
+
+    def no_longer_allowed(who: RunIdentity, action: Requested, grant: Grant) -> str | None:
+        """Why the table of this process, which may be newer than the grant, does not let the run
+        act under it; None when it does."""
+        reason = policy.refusal(who.stage, grant.capability, action, grant.minutes)
+        if policy.needs_approver(who.stage, grant.capability) and not grant.approved:
+            reason = reason or (
+                f"the policy table now leaves {grant.capability} to an approver, "
+                "who has not approved this grant: ask again"
+            )
+        return reason
 
     async def act(capability: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """One call of an action tool: every check, then the one call on the cluster. However
@@ -505,23 +539,12 @@ def build_server(
             "outcome": OUTCOMES[REFUSED],
         }
 
-        def caller_is(who: RunIdentity | None) -> None:
-            if who is not None:
-                event.update(run=who.run, stage=who.stage, item=who.item)
-
         def under(grant: Grant | None) -> None:
             if grant is not None:
                 event.update(grant=grant.id, granted_by=grant.granted_by)
 
         try:
-            try:
-                who = await identities.of(bearer() or "", fresh=True)
-            except TokenRefused as refused:
-                caller_is(refused.who)
-                raise ToolError(f"refused: {NOT_RUNNING}") from None
-            caller_is(who)
-            if who.stage == APPROVER_STAGE:
-                raise ToolError(f"refused: {NOT_FOR_APPROVER}")
+            who = await acting(event)
             try:
                 action = called(capability, arguments)
             except Refused as refused:
@@ -534,19 +557,14 @@ def build_server(
                 try:
                     grant = await grants.usable(who.run, capability, target)
                     under(grant)
-                    # The table of this process, which may be newer than the grant.
-                    reason = policy.refusal(who.stage, capability, action, grant.minutes)
-                    if policy.needs_approver(who.stage, capability) and not grant.approved:
-                        reason = reason or (
-                            f"the policy table now leaves {capability} to an approver, "
-                            "who has not approved this grant: ask again"
-                        )
+                    reason = no_longer_allowed(who, action, grant)
                     if reason is not None:
                         raise ToolError(f"refused: {reason}")
                     if isinstance(action, Change):
                         first = grant.undo is None
                         grant = await grants.hold(grant, action)
-                        undone = {"undo": grant.undo, "undone_at": grant.expires.isoformat()}
+                        until = None if grant.outcome == KEPT else grant.expires.isoformat()
+                        undone = {"undo": grant.undo, "undone_at": until}
                         call = attempt(grants.change(grant, action, first=first))
                     else:
                         call = execute(kube, action)
@@ -643,5 +661,78 @@ def build_server(
         `refused` changed nothing. One that starts with `failed` may have taken effect, and is
         then undone in the same way."""
         return await act("pause-sync", {"namespace": ARGOCD_NAMESPACE, "application": application})
+
+    async def about_change(
+        tool: str, grant_id: str, settle: Callable[[RunIdentity, Grant], Awaitable[str]]
+    ) -> dict[str, Any]:
+        """One call about a change the run has made: its claim and its grant, then `settle`,
+        which answers with the outcome. However it ends, it writes one event."""
+        event: dict[str, Any] = {
+            "event": tool,
+            "run": None,
+            "stage": None,
+            "item": None,
+            "capability": None,
+            "target": None,
+            # Not the ID that was asked for until it is one of the run's.
+            "grant": None,
+            "outcome": OUTCOMES[REFUSED],
+        }
+        try:
+            who = await acting(event)
+            async with grants.changing:
+                try:
+                    grant = grants.changed(who.run, grant_id)
+                    event.update(capability=grant.capability, target=grant.target, grant=grant.id)
+                    # Until it is settled: a call that is cut short may have begun its undo.
+                    event["outcome"] = OUTCOMES[FAILED]
+                    event["outcome"] = await settle(who, grant)
+                except Unusable as unusable:
+                    event["outcome"] = OUTCOMES[REFUSED]
+                    raise ToolError(f"refused: {unusable.reason}") from None
+                except NotUndone:
+                    raise ToolError(
+                        "failed: the change could not be undone now. "
+                        "The gateway tries again every few seconds"
+                    ) from None
+        finally:
+            grants.write_event(event)
+        return {"grant": grant.id, "undo": grant.undo, "outcome": event["outcome"]}
+
+    @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
+    async def undo_change(grant: GrantId) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+        """Undo now what your run changed under one of its grants, with scale-to-zero,
+        suspend-cronjob or pause-sync, also when you had marked it to stay. The outcome is
+        `undone`, or `waiting` when another grant holds the same change: it is then undone once
+        that one is over. Either way the grant works no more. An error that starts with
+        `refused` did nothing. One that starts with `failed` means that the gateway goes on
+        trying."""
+
+        async def settle(_: RunIdentity, held: Grant) -> str:
+            return UNDONE if await grants.undo_now(held) else "waiting"
+
+        return await about_change("undo_change", grant, settle)
+
+    @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False})
+    async def keep_change(grant: GrantId) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+        """Mark what your run changed under one of its grants, with scale-to-zero,
+        suspend-cronjob or pause-sync, to stay (`kept`). The grant's expiry and your item's
+        close then leave it, and the operator is told. A revoke by the operator still undoes it,
+        and so does undo_change. It works only while the grant does. An error means that the
+        change is not kept, and is undone as before."""
+
+        async def settle(who: RunIdentity, held: Grant) -> str:
+            # As at each call under the grant.
+            try:
+                action = requested(held.capability, held.target)
+            except Refused as refused:
+                raise Unusable(refused.reason, held) from None
+            reason = no_longer_allowed(who, action, held)
+            if reason is not None:
+                raise Unusable(reason, held)
+            await grants.keep(held)
+            return KEPT
+
+        return await about_change("keep_change", grant, settle)
 
     return mcp

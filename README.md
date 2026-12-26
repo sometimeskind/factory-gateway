@@ -9,10 +9,13 @@ It also serves the factory's runs an MCP that knows which run is calling
 ([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). Six of that MCP's
 tools touch nothing on the cluster: `whoami`, `factory_history`, `request_action`
 ([A run's request](#a-runs-request)), and `request_outcome`, `approval_request` and
-`approval_verdict` ([The approver](#the-approver)). The other six each make one kind of call there, and only
-under a grant ([The action tools](#the-action-tools)): `rollout-restart`, `create-job` and
+`approval_verdict` ([The approver](#the-approver)). Six more each make one kind of call there, and
+only under a grant ([The action tools](#the-action-tools)): `rollout-restart`, `create-job` and
 `annotate`, and `scale-to-zero`, `suspend-cronjob` and `pause-sync`, whose change the gateway
-undoes later ([The undo](#the-undo)). Every row of the shipped policy table is `never`, so today
+undoes later ([The undo](#the-undo)). The last two are for such a change: `undo_change` undoes it
+sooner, and `keep_change` marks it to stay
+([Undone sooner, or to stay](#undone-sooner-or-to-stay)). Every row of the shipped policy table is
+`never`, so today
 no run gets one. A run can also request `web-fetch` or `web-search`, which shows what runs want
 from the web: nothing here fetches or searches yet.
 
@@ -34,6 +37,9 @@ the object first, to know what to put back, and the undo makes the same two call
 | `scale-to-zero` | Read the scale subresource, then JSON merge patch its `spec.replicas` to 0 | `apps`: `deployments/scale` and `statefulsets/scale`, `get` and `patch`. Nothing on the workloads themselves |
 | `suspend-cronjob` | Read the CronJob, then JSON merge patch `spec.suspend` to `true` | `batch`: `cronjobs`, `get` and `patch` |
 | `pause-sync` | Read the Application, then JSON merge patch `spec.syncPolicy.automated` away | `argoproj.io`: `applications`, `get` and `patch`, in `argocd` only |
+
+`undo_change` makes the undo's two calls and needs nothing more. `keep_change` calls nothing on the
+cluster.
 
 homelab's RBAC does not grant all of these yet (chunk 3 of homelab#4533). Until it does, the API
 refuses the read or the write, and the tool changes nothing.
@@ -126,7 +132,7 @@ until its role's allowlist admits it (chunk 6).
 | `capability` | One of the eight below. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
 | `target` | One line. For `web-fetch` and `web-search`: the URL or the query, whole, at most 2,000 characters. For any other: at most 200 characters, its parts split by `/` (below) |
 | `justification` | Why the run needs it: one line, at most 300 characters |
-| `time_limit_minutes` | From 1 to 240. For a change with an undo it is also how long the change stands |
+| `time_limit_minutes` | From 1 to 240. For a change with an undo it is also how long the change stands, unless the run marks it to stay |
 
 | Capability | Target |
 |------------|--------|
@@ -208,10 +214,10 @@ rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace
 - Any other decision, capability, key or argument is refused when the table is loaded. The gateway loads it before it reads its
   settings, and a table that is refused or missing stops it with status 1.
 - Each call under a grant asks the table of the running image again, with the grant's own time
-  limit. So a row that is narrowed or set to `never` also stops the grants made before. A row
-  that goes from `auto` to `approver` stops those that no approver made. An approver's grant
-  works while the row says `approver` or `auto`. None of it stops the undo of a change that was
-  made.
+  limit, and so does `keep_change`. So a row that is narrowed or set to `never` also stops the
+  grants made before. A row that goes from `auto` to `approver` stops those that no approver made.
+  An approver's grant works while the row says `approver` or `auto`. None of it stops the undo of a
+  change that was made, nor undoes one that is kept already.
 
 ## The approver
 
@@ -242,8 +248,9 @@ that comes later does not count.
 **A grant** needs the exact word `approve` before the deadline, and then a poll of the asking
 run. The gateway keeps no token, and can ask the board about a claim only by one, so that poll is
 how it knows that the claim is live: the approval becomes a grant in that call. The time limit is
-the one that was asked for, and runs from then. An approval that is not collected within 5
-minutes lapses. The grant's `granted_by` is `approver <the approver's run ID>`.
+the one that was asked for, and runs from then. As under any grant, the run may mark a change that
+has an undo to stay ([Undone sooner, or to stay](#undone-sooner-or-to-stay)). An approval that is
+not collected within 5 minutes lapses. The grant's `granted_by` is `approver <the approver's run ID>`.
 
 **Everything else grants nothing**, for good, and is recorded on the board as `wanted`. The
 gateway tries again every poll while the board can't be reached.
@@ -323,15 +330,15 @@ revoke it (`factory-board`'s README, "What the gateway granted").
 | `granted_by` | The policy row, `policy <stage>.<capability>`, or the approver run, `approver <run>` |
 | `granted_at`, `minutes`, `expires` | When it was made, the time the run asked for, and when that is over, in whole seconds rounded down |
 | `before`, `undo` | What was there before a change that has an undo, whole, and the same as one line for the board. `null` until the change is made, and always for the other three capabilities |
-| `due`, `outcome`, `told` | Why the change is to be undone, `undone` once it is, and how much of that the board has |
+| `due`, `outcome`, `told` | Why the change is to be undone, `kept` once it is to stay or `undone` once it is undone, and how much of that the board has |
 | `recorded`, `ended`, `settled` | Whether the board has it, why it ended, and whether the board took the end or refused the grant |
 
 - **It works only once the board has it**, since the operator could not see or revoke it before.
   Every poll sends again what the board could not be reached for. One that the board answers
   with an error is dropped, and the request is refused.
 - **It may be used more than once** while it lasts, on its own target. A plain refresh and a
-  hard one are two targets. Once its change was undone it works no more, since the board keeps
-  one undo and one outcome a grant.
+  hard one are two targets. Once its change was undone, or its run asked for that, it works no
+  more, since the board keeps one undo and one outcome a grant.
 
 **How it ends**, for good, and whichever comes first:
 
@@ -359,7 +366,9 @@ the earlier one back (homelab#4545).
 - The board gets one line of at most 300 characters with the next poll, for example
   `spec.replicas back to 3`. The whole value stays in the gateway's store.
 - A target has one earlier value for as long as a change of the gateway's stands on it. A second
-  call does not replace it, and a second grant that changes the same target takes it over.
+  call does not replace it, and a second grant that changes the same target takes it over. The one
+  exception is a kept change that something else has replaced since
+  ([below](#undone-sooner-or-to-stay)).
 - If the API turns the change down (a 4xx), there is nothing to undo and the value is dropped.
   After any other failure the change may have been made, so its undo stands.
 
@@ -370,9 +379,10 @@ the earlier one back (homelab#4545).
 | `expired` | The grant's time is over, whether or not the grant ended before |
 | `revoked` | The operator revoked the grant, also after it ended |
 | `closed` | The board lists the grant under `closed` |
+| `asked` | The run asked for it, with `undo_change` |
 
 - **The claim's end alone undoes nothing.** The item's next run may still need the change, which
-  then stands until one of the three.
+  then stands until the grant expires, is revoked or is listed under `closed`.
 - **When more than one grant changed the target**, it is put back once each of them is due. A
   revoke does not wait: it puts the target back at once, and the change of every one of them is
   then `undone`.
@@ -391,7 +401,51 @@ Each undo writes one JSON line per grant, and the same in the store:
  "grant": "8796a5b4c3d2e1f0", "why": "expired", "outcome": "restored"}
 ```
 
-`outcome` is `restored`, or `not-needed` when there was nothing to put back.
+`outcome` is `restored`, or `not-needed` when there was nothing to put back. `why` is the grant's
+`due`, or `replaced` for a kept change that something else had replaced.
+
+#### Undone sooner, or to stay
+
+Two tools take the ID of a grant (`grant`) and settle the change that was made under it. Each works
+for the run the grant was made to, while its claim runs, and for no other. The item's next run is
+another run: to act on the target it asks for a grant of its own.
+
+**`undo_change`** undoes the change now. It needs no row of the policy table and no grant that still
+works, only a change that stands. Its `outcome` is one of:
+
+- `undone`: the target is put back, or there was nothing to put back.
+- `waiting`: another grant changed the same target and is not due. The target is put back once that
+  one is due too.
+
+When the API can't be reached or refuses, the call is an error that starts with `failed`, and the
+gateway tries again every poll. In each case the grant works no more.
+
+**`keep_change`** marks the change to stay, and its `outcome` is `kept`:
+
+- The grant's expiry and the item's close then leave the change. The board is sent the outcome
+  `kept` with the next poll, and writes the operator an item about it.
+- The operator's revoke still undoes it, at any time, also long after the grant ended. So does the
+  run's own `undo_change`, while its claim runs. The outcome is then `undone`.
+- It works only while the grant does: the board is asked for the revokes, and the policy table must
+  still allow the action. Where the row says `approver` now, an approver made the grant. A change
+  that is due already is not kept.
+- When more than one grant changed the target, one that keeps it is enough for it to stay. The
+  others are `kept` too once they are due, and a revoke of any of them puts the target back. When
+  the run that kept it undoes it, they no longer hold it either.
+- A kept change may be replaced later, by git or by hand. A new change of the same target reads the
+  object first. If the gateway's value is no longer there, the kept change is over (`undone`), and
+  the new one records what is there now as its own earlier value.
+
+Each call writes one JSON line, and the same in the store:
+
+```json
+{"event": "keep_change", "run": "20261222-work-01", "stage": "work", "item": "abcdefgh",
+ "capability": "scale-to-zero", "target": "widgets/deployment/press",
+ "grant": "8796a5b4c3d2e1f0", "outcome": "kept"}
+```
+
+`outcome` is as above, `failed` or `refused`. `capability`, `target` and `grant` are `null` when the
+run has no such change.
 
 **Argo CD undoes these changes too.** Its self-heal puts a count or a `suspend` back to what git
 says, so the run pauses the Application's sync first. An Application that an ApplicationSet
@@ -406,8 +460,8 @@ restart:
 - `grants/<id>.json` holds one grant each. It is replaced whole, and none is deleted. One that
   can't be read at the start is logged and not honoured.
 - `requests/<id>.json` holds one request that waits, or waited, for an approver, in the same way.
-- `events.jsonl` holds a line per request, per action call, per undo and per step of an
-  approval: the event as it is logged, and its time under `at`.
+- `events.jsonl` holds a line per request, per action call, per undo, per call of `undo_change` or
+  `keep_change` and per step of an approval: the event as it is logged, and its time under `at`.
 
 A grant the store does not take is not made. A token is never written there. If the store is
 lost, no run has a grant or a pending request any more, and the gateway undoes none of the changes that stood: the
@@ -427,8 +481,8 @@ board still shows each one's `undo`, for the operator.
 These are the names a role's allowlist admits (homelab#4421, chunk 6). There is no `delete`
 tool and none that takes a command. Each makes the call of the same name under
 [What it runs](#what-it-runs), once, and never tries it again. The last three also answer with
-the `undo` and with when it comes at the latest (`undone_at`), unless another grant changes the
-same target ([The undo](#the-undo)).
+the `undo` and with when it comes at the latest (`undone_at`, `null` once the change is kept),
+unless another grant changes the same target ([The undo](#the-undo)).
 
 Every call is checked in full, in this order, and one that fails changes nothing on the cluster:
 

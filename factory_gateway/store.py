@@ -59,11 +59,12 @@ class Grant(BaseModel):
     before: dict[str, Any] | None = None
     # The same as the one line the board is sent. Set and taken back with `before`.
     undo: str | None = None
-    # Why the change is to be undone, from when that is known until it is done.
-    due: Literal["expired", "revoked", "closed"] | None = None
-    outcome: Literal["undone"] | None = None
-    # How much of the change the board has been sent: its undo, then its outcome.
-    told: Literal["undo", "undone"] | None = None
+    # Why the change is to be undone, from when that is known. `asked`: its run asked for it.
+    due: Literal["expired", "revoked", "closed", "asked"] | None = None
+    # `kept` may still become `undone`, which is the last word.
+    outcome: Literal["kept", "undone"] | None = None
+    # How much of the change the board has been sent: its undo, then its latest outcome.
+    told: Literal["undo", "kept", "undone"] | None = None
 
     # The board has it, so the operator can see it and revoke it.
     recorded: bool = False

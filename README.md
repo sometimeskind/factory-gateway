@@ -12,7 +12,8 @@ tools touch nothing on the cluster: `whoami`, `factory_history` and `request_act
 under a grant ([The action tools](#the-action-tools)): `rollout-restart`, `create-job` and
 `annotate`, and `scale-to-zero`, `suspend-cronjob` and `pause-sync`, whose change the gateway
 undoes later ([The undo](#the-undo)). Every row of the shipped policy table is `never`, so today
-no run gets one.
+no run gets one. A run can also request `web-fetch` or `web-search`, which shows what runs want
+from the web: nothing here fetches or searches yet.
 
 ## What it runs
 
@@ -112,15 +113,16 @@ token its claim came with as the bearer (`factory-board`'s README, "A run's gate
 ## A run's request
 
 With `request_action` a run asks for an action on the cluster (homelab#4470, chunk 2 of
-homelab#4421). It calls nothing there. A request that passes every check below gets a grant
+homelab#4421), or for the fetch of one URL or a search on the web (homelab#4556, chunk 2 of
+homelab#4535). It calls nothing on either. A request that passes every check below gets a grant
 ([Grants](#grants), homelab#4504, chunk 5); any other is refused and recorded on the board as
 `wanted`. Every shipped row is `never`, so today each one is refused. No run can call the tool
 until its role's allowlist admits it (chunk 6).
 
 | Field | Holds |
 |-------|-------|
-| `capability` | One of the six below. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
-| `target` | One line, at most 200 characters, its parts split by `/` (below) |
+| `capability` | One of the eight below. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
+| `target` | One line. For `web-fetch` and `web-search`: the URL or the query, whole, at most 2,000 characters. For any other: at most 200 characters, its parts split by `/` (below) |
 | `justification` | Why the run needs it: one line, at most 300 characters |
 | `time_limit_minutes` | From 1 to 240. For a change with an undo it is also how long the change stands |
 
@@ -132,14 +134,21 @@ until its role's allowlist admits it (chunk 6).
 | `scale-to-zero` | `<namespace>/<deployment or statefulset>/<name>` |
 | `suspend-cronjob` | `<namespace>/<cronjob>` |
 | `pause-sync` | `argocd/<application>` |
+| `web-fetch` | One absolute `http` or `https` URL with a host and no user or password, and with no space, backslash or control character in it |
+| `web-search` | The query |
+
+**Nothing fetches or searches yet.** `web-fetch` and `web-search` have no tool, so a grant for
+`web-fetch` lets the run do nothing until the fetch tool is there (chunk 3 of homelab#4535).
+Whether a URL's address is public is not checked at the request: that is the fetch tool's to do.
 
 The run and its stage are the board's answer for the token, asked at the call. The gateway then
 checks, in this order, and the first that fails is the reason the run gets:
 
 1. It has the capability.
-2. The target passes the check that an item's action passes ([The rules](#the-rules)). A
-   protected namespace is refused here, whatever the policy table says; an Application's refresh
-   and its sync pause, both in `argocd` only, are the exceptions.
+2. The target passes its check: for the cluster, the one that an item's action passes
+   ([The rules](#the-rules)), and for the web, the one in the table above. A protected namespace
+   is refused here, whatever the policy table says; an Application's refresh and its sync pause,
+   both in `argocd` only, are the exceptions.
 3. The policy table allows it, for as long as it asks.
 4. The store and the board take the grant.
 
@@ -149,7 +158,8 @@ until the board has it, and the gateway sends it again every poll.
 
 **The record of a refusal.** Each is sent to the board once, with `record_refusal`
 (`factory-board`'s README, "What the gateway refused"): the run, the capability, the target and
-the justification. When the board can't be reached, refuses it or has its 20 for the run
+the justification. The target is sent as the run gave it, also one that failed its check, so a
+URL that was refused for its password is on the board with it. When the board can't be reached, refuses it or has its 20 for the run
 already, the request stays refused, and the run is told that it was not recorded.
 
 **The event.** One JSON line per request:
@@ -184,7 +194,10 @@ rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace
 - `arguments` is optional. It lists, by an argument's name, the only values it may have. The
   names are the parts of the capability's target: `namespace`, `resource` and `name` for
   `rollout-restart` and `scale-to-zero`; `namespace`, `cronjob` and, for `create-job` only,
-  `job`; `namespace`, `application` and, for `annotate` only, `hard` (`true` or `false`).
+  `job`; `namespace`, `application` and, for `annotate` only, `hard` (`true` or `false`); `url`,
+  the whole URL, for `web-fetch`; `query` for `web-search`.
+- A `web-search` row can only be `never`, since there is no search provider yet. Any other is
+  refused when the table is loaded.
 - Any other decision (`approver` waits for chunk 4 of homelab#3699), capability, key or
   argument is refused when the table is loaded. The gateway loads it before it reads its
   settings, and a table that is refused or missing stops it with status 1.

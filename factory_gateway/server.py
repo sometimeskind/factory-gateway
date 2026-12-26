@@ -109,11 +109,24 @@ NOT_RUNNING = "this token is not a running run's gateway token: the claim may ha
 NOT_FOR_APPROVER = "an approver run has approval_request and approval_verdict, and no other tool"
 
 
+# Control and format characters, lone surrogates, and the line and paragraph separators.
+NOT_IN_A_LINE = ("Cc", "Cf", "Cs", "Zl", "Zp")
+
+
 def _one_line(text: str) -> str:
-    """As the board takes a refusal's texts: something, with no control character and no
-    other line break."""
-    if not text.strip() or any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in text):
-        raise ValueError("must be one line of text")
+    """As strict as the board is with a refusal's and a grant's texts (homelab#4562): it would
+    not record a request with one that it refuses. The messages say what to change, and an
+    invisible character by its code point."""
+    if not text.strip():
+        raise ValueError("must be one line of text, not blank")
+    if text != text.strip():
+        raise ValueError("must not start or end with whitespace")
+    for c in text:
+        if unicodedata.category(c) in NOT_IN_A_LINE:
+            raise ValueError(
+                "must be one line of text with no control or format character: "
+                f"it has U+{ord(c):04X}"
+            )
     return text
 
 

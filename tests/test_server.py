@@ -578,23 +578,28 @@ async def test_a_text_the_board_would_refuse_is_a_field_error_that_says_why(
 async def test_a_lone_surrogate_never_becomes_a_request(
     field: str, capability: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Over HTTP, where JSON can carry one as an escape."""
-    arguments = REQUEST | {"capability": capability, field: "press \ud800 manual"}
-    call = {
-        "jsonrpc": "2.0",
-        "id": 3,
-        "method": "tools/call",
-        "params": {"name": "request_action", "arguments": arguments},
-    }
+    """Over HTTP, where JSON can carry one as an escape. The same call without it is recorded."""
+
+    async def ask(text: str) -> dict[str, Any]:
+        arguments = REQUEST | {"capability": capability, field: text}
+        call = {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "request_action", "arguments": arguments},
+        }
+        return rpc(await client.post("/mcp", content=json.dumps(call), headers=headers))
+
     async with served() as (client, board):
         headers = await session(client, TOKEN)
         with every_log_line(caplog):
-            response = await client.post("/mcp", content=json.dumps(call), headers=headers)
-        answer = rpc(response)
-    assert "error" in answer or answer["result"]["isError"] is True
+            answer = await ask("press \ud800 manual")
+            assert "error" in answer or answer["result"]["isError"] is True
+            assert board.refusals == []
+            assert history_events(caplog) == []
+            await ask("press manual")
+    assert len(board.refusals) == 1
     assert board.grants == []
-    assert board.refusals == []
-    assert history_events(caplog) == []
 
 
 async def test_the_longest_texts_the_board_takes_are_accepted(

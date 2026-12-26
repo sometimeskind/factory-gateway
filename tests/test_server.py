@@ -330,7 +330,8 @@ REQUESTED: dict[str, Any] = {
     "outcome": "refused",
     "recorded": True,
 }
-# A table of a test's own, which allows a work run every capability.
+# A table of a test's own, which allows a work run every capability but web-search, whose row
+# can't.
 AUTO = load(
     "[work]\n"
     'rollout-restart = { decision = "auto", max_minutes = 60 }\n'
@@ -339,6 +340,7 @@ AUTO = load(
     'scale-to-zero = { decision = "auto", max_minutes = 60 }\n'
     'suspend-cronjob = { decision = "auto", max_minutes = 60 }\n'
     'pause-sync = { decision = "auto", max_minutes = 60 }\n'
+    'web-fetch = { decision = "auto", max_minutes = 60 }\n'
 )
 
 
@@ -490,7 +492,11 @@ async def test_a_caller_without_a_running_claim_asks_for_nothing(
         {"capability": "rollout restart"},
         {"capability": "a" * 41},
         {"target": ""},
-        {"target": "a" * 201},
+        {"capability": "web-fetch", "target": "https://example.com/" + "a" * 1981},
+        {"capability": "web-fetch", "target": "https://example.com/press\n"},
+        {"capability": "web-search", "target": "a" * 2001},
+        {"capability": "web-search", "target": "the press\nthe mill"},
+        {"capability": "web-search", "target": " "},
         {"target": "widgets/deployment/press\n"},
         {"justification": "  "},
         {"justification": "b" * 301},
@@ -520,3 +526,66 @@ async def test_the_longest_texts_the_board_takes_are_accepted(
     longest = {"capability": "a" * 40, "target": "b" * 200, "justification": "c" * 300}
     await refused(server, caplog, **longest, time_limit_minutes=240)
     assert board.refusals == [(RUN, "a" * 40, "c" * 300, "b" * 200)]
+
+
+@pytest.mark.parametrize("capability", ["rollout-restart", "annotate", "pause-sync", "delete"])
+async def test_a_target_not_of_the_web_keeps_its_own_bound(
+    capability: str, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO)
+    told = await refused(server, caplog, capability=capability, target="a" * 201)
+    assert f"the target of {capability} has at most 200 characters" in told
+    # As any field that does not fit: it never became a request.
+    assert board.refusals == []
+    assert http_calls == []
+    assert history_events(caplog) == []
+    assert "a" * 201 not in caplog.text
+
+
+# ---- request_action, for the web ----
+
+
+@pytest.mark.parametrize(
+    ("capability", "target"),
+    [
+        ("web-fetch", "https://example.com/press/manual?page=2/3#oil"),
+        ("web-fetch", "https://example.com/" + "a" * 1980),
+        ("web-search", "press manual: oil/grease, which?"),
+        ("web-search", "b" * 2000),
+    ],
+    ids=["url", "longest-url", "query", "longest-query"],
+)
+async def test_the_shipped_table_refuses_the_web_and_the_board_has_what_was_wanted(
+    capability: str, target: str, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(shipped())
+    told = await refused(server, caplog, capability=capability, target=target)
+    assert f"the policy table never allows {capability} to the stage work" in told
+    assert "recorded on the board as wanted" in told
+    assert board.refusals == [(RUN, capability, WHY, target)]
+    assert board.grants == []
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED | {"capability": capability, "target": target}]
+    assert WHY not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "says"),
+    [
+        ("ftp://example.com/press", "must be an absolute http or https URL"),
+        ("https:///press", "must have a host"),
+        ("https://user@example.com/press", "must hold no user or password"),
+        ("https://user:word@example.com/press", "must hold no user or password"),
+    ],
+)
+async def test_a_url_off_the_rules_is_refused_whatever_the_table_says(
+    url: str, says: str, http_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    server, board = request_server(AUTO)
+    told = await refused(server, caplog, capability="web-fetch", target=url)
+    assert says in told
+    assert board.grants == []
+    assert board.refusals == [(RUN, "web-fetch", WHY, url)]
+    assert http_calls == []
+    assert history_events(caplog) == [REQUESTED | {"capability": "web-fetch", "target": None}]
+    assert url not in caplog.text

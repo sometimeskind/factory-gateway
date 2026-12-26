@@ -26,6 +26,7 @@ def test_every_shipped_row_is_never() -> None:
         "digest",
     }
     assert all(set(capabilities) == set(CAPABILITIES) for capabilities in rows.values())
+    assert all({"web-fetch", "web-search"} <= set(capabilities) for capabilities in rows.values())
     decisions = {row.decision for capabilities in rows.values() for row in capabilities.values()}
     assert decisions == {"never"}
 
@@ -59,6 +60,26 @@ ROW = 'decision = "auto", max_minutes = 10'
 def test_a_table_the_gateway_does_not_know_in_full_is_refused(text: str) -> None:
     with pytest.raises(PolicyError, match="the policy table"):
         load(text)
+
+
+def test_a_web_search_row_can_only_be_never() -> None:
+    with pytest.raises(PolicyError, match=r"work\.web-search can only be never"):
+        load(f"[work]\nweb-search = {{ {ROW} }}")
+    with pytest.raises(PolicyError, match="the policy table"):
+        load('[work]\nweb-search = { decision = "approver", max_minutes = 10 }')
+    table = load('[work]\nweb-search = { decision = "never", max_minutes = 10 }')
+    query = requested("web-search", "how to oil a press")
+    assert NEVER in str(table.refusal("work", "web-search", query, 10))
+
+
+def test_a_web_fetch_row_may_be_auto() -> None:
+    page = requested("web-fetch", "https://example.com/press")
+    table = load(f"[work]\nweb-fetch = {{ {ROW} }}")
+    assert table.refusal("work", "web-fetch", page, 10) is None
+    # Its one argument is the whole URL.
+    rules = "{ url = ['https://example.com/mill'] }"
+    table = load(f"[work]\nweb-fetch = {{ {ROW}, arguments = {rules} }}")
+    assert "does not allow this url" in str(table.refusal("work", "web-fetch", page, 10))
 
 
 def test_a_stage_or_capability_with_no_row_is_never() -> None:

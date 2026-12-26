@@ -14,6 +14,8 @@ from factory_gateway.actions import (
     RolloutRestart,
     ScaleToZero,
     SuspendCronJob,
+    WebFetch,
+    WebSearch,
     called,
     parse,
     requested,
@@ -223,7 +225,7 @@ def test_a_tool_s_argument_can_t_hold_another_part_of_the_target() -> None:
 
 @pytest.mark.parametrize("capability", ["delete", "scale", "rollout restart", ""])
 def test_a_capability_the_gateway_does_not_have_is_refused(capability: str) -> None:
-    with pytest.raises(Refused, match=r"only rollout-restart, create-job, .* and pause-sync$"):
+    with pytest.raises(Refused, match=r"only rollout-restart, create-job, .* and web-search$"):
         requested(capability, "widgets/deployment/press")
 
 
@@ -269,3 +271,73 @@ def test_a_run_s_target_is_not_in_a_protected_namespace(namespace: str) -> None:
 def test_a_run_s_application_is_in_argocd_only(capability: str, namespace: str) -> None:
     with pytest.raises(Refused, match="argocd only"):
         requested(capability, f"{namespace}/press")
+
+
+# ---- what a run asks of the web ----
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com",
+        "http://example.com/",
+        "HTTPS://Example.com:8443/a/b/hard?q=c/d&at=e@f#g/h",
+        "https://[2001:db8::1]/a",
+        # Whether an address is public is the fetch tool's to check.
+        "http://192.0.2.1/a",
+        "https://example.com/" + "a" * 1980,
+    ],
+)
+def test_a_url_is_taken_whole(url: str) -> None:
+    assert requested("web-fetch", url) == WebFetch(verb="web fetch", url=url)
+
+
+@pytest.mark.parametrize("query", ["press", "widgets/deployment/press at 100% \\o/", "a" * 2000])
+def test_a_query_is_taken_whole(query: str) -> None:
+    assert requested("web-search", query) == WebSearch(verb="web search", query=query)
+
+
+@pytest.mark.parametrize(
+    ("url", "says"),
+    [
+        ("ftp://example.com/press", "absolute http or https"),
+        ("file:///etc/press", "absolute http or https"),
+        ("javascript:press()", "absolute http or https"),
+        ("example.com/press", "absolute http or https"),
+        ("//example.com/press", "absolute http or https"),
+        ("/press", "absolute http or https"),
+        ("https:///press", "must have a host"),
+        ("https:/example.com/press", "must have a host"),
+        ("https:example.com", "must have a host"),
+        ("https://:443/press", "must have a host"),
+        ("https://?q=press", "must have a host"),
+        ("https://user@example.com/press", "no user or password"),
+        ("https://user:word@example.com/press", "no user or password"),
+        ("https://:word@example.com/press", "no user or password"),
+        ("https://@example.com/press", "no user or password"),
+        ("https://example.com:port/press", "readable host and port"),
+        ("https://example.com:65536/press", "readable host and port"),
+        ("https://[2001:db8::1/press", "readable host and port"),
+        ("https://example.com/the press", "no space"),
+        (" https://example.com/press", "no space"),
+        ("https://example.com/press https://example.org", "no space"),
+        ("https://example.com\\@example.org/press", "no space, backslash"),
+        ("https://exam\tple.com/press", "control character"),
+        ("https://example.com/press\n", "no space"),
+        ("https://exam\u200bple.com/press", "control character"),
+        ("https://example.com/" + "a" * 1981, "at most 2000 characters"),
+        ("", "absolute http or https"),
+    ],
+)
+def test_a_url_off_the_rules_is_refused_and_not_quoted(url: str, says: str) -> None:
+    with pytest.raises(Refused, match="fails the gateway's check") as refused:
+        requested("web-fetch", url)
+    assert says in refused.value.reason
+    assert "example" not in refused.value.reason
+    assert "word@" not in refused.value.reason
+
+
+@pytest.mark.parametrize("query", ["", "a" * 2001])
+def test_a_query_off_its_bounds_is_refused(query: str) -> None:
+    with pytest.raises(Refused, match="fails the gateway's check"):
+        requested("web-search", query)

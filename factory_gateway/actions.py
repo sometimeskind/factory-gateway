@@ -15,8 +15,17 @@ policy is the guard, not this list.
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+)
 
 _DNS_LABEL = r"[a-z0-9]([-a-z0-9]*[a-z0-9])?"
 Label = Annotated[str, StringConstraints(max_length=63, pattern=rf"^{_DNS_LABEL}$")]
@@ -24,13 +33,48 @@ Subdomain = Annotated[
     str, StringConstraints(max_length=253, pattern=rf"^{_DNS_LABEL}(\.{_DNS_LABEL})*$")
 ]
 
-# What the operator's `run` may do. A run's capabilities are more: the last three below have no
-# item verb.
+# The longest target a run may name, in characters: a web capability's, and any other's.
+MAX_WEB_TARGET = 2000
+MAX_TARGET = 200
+
+
+def _web_url(url: str) -> str:
+    """An absolute http or https URL with a host and no user. Whether its address is public is
+    not checked here. The messages never hold the URL."""
+    # URL parsers differ on these: some drop them, and some read a backslash as a slash.
+    if any(c == "\\" or c.isspace() or not c.isprintable() for c in url):
+        raise ValueError("must be one URL, with no space, backslash or control character")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port  # Read for its check: a bad port raises.
+    except ValueError:
+        raise ValueError("must be a URL with a readable host and port") from None
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("must be an absolute http or https URL")
+    if "@" in parts.netloc:
+        raise ValueError("must hold no user or password")
+    if not host:
+        raise ValueError("must have a host")
+    return url
+
+
+WebUrl = Annotated[str, StringConstraints(max_length=MAX_WEB_TARGET), AfterValidator(_web_url)]
+Query = Annotated[str, StringConstraints(min_length=1, max_length=MAX_WEB_TARGET)]
+
+# What the operator's `run` may do. A run's capabilities are more: those from `scale-to-zero` on
+# have no item verb.
 VERBS = ("rollout restart", "create job", "annotate")
+
+# What a run may ask of the web (homelab#4556). Nothing fetches or searches yet: these have a
+# check and a policy row, and no tool.
+WEB_FETCH, WEB_SEARCH = "web-fetch", "web-search"
+WEB_CAPABILITIES = (WEB_FETCH, WEB_SEARCH)
 
 # What a run may ask for (homelab#4470), by the name the policy table and the board use: the
 # verb, and the arguments its target names, in order, with a "/" between them. A refresh may
-# end in "/hard". No Kubernetes name holds a "/".
+# end in "/hard". No Kubernetes name holds a "/". A web capability's target is its one argument,
+# whole, which may hold one.
 CAPABILITIES = {
     "rollout-restart": ("rollout restart", ("namespace", "resource", "name")),
     "create-job": ("create job", ("namespace", "cronjob", "job")),
@@ -38,6 +82,8 @@ CAPABILITIES = {
     "scale-to-zero": ("scale to zero", ("namespace", "resource", "name")),
     "suspend-cronjob": ("suspend cronjob", ("namespace", "cronjob")),
     "pause-sync": ("pause sync", ("namespace", "application")),
+    WEB_FETCH: ("web fetch", ("url",)),
+    WEB_SEARCH: ("web search", ("query",)),
 }
 
 # homelab#3712: no request of the gateway's is admitted in these. `argocd` is among them
@@ -129,19 +175,33 @@ class PauseSync(_Action):
     application: Subdomain
 
 
+class WebFetch(_Action):
+    verb: Literal["web fetch"]
+    url: WebUrl
+
+
+class WebSearch(_Action):
+    verb: Literal["web search"]
+    query: Query
+
+
 Action = RolloutRestart | CreateJob | Annotate
 # What replaces a value that the gateway puts back later (homelab#4545). For a run only.
 Change = ScaleToZero | SuspendCronJob | PauseSync
-Requested = Action | Change
+# What an action tool does on the cluster.
+OnCluster = Action | Change
+Web = WebFetch | WebSearch
+Requested = OnCluster | Web
 _ACTION: TypeAdapter[Action] = TypeAdapter(
     Annotated[RolloutRestart | CreateJob | Annotate, Field(discriminator="verb")]
 )
-_REQUESTED: TypeAdapter[Requested] = TypeAdapter(
+_ON_CLUSTER: TypeAdapter[OnCluster] = TypeAdapter(
     Annotated[
         RolloutRestart | CreateJob | Annotate | ScaleToZero | SuspendCronJob | PauseSync,
         Field(discriminator="verb"),
     ]
 )
+_WEB: TypeAdapter[Web] = TypeAdapter(Annotated[WebFetch | WebSearch, Field(discriminator="verb")])
 
 
 def parse(fields: Any) -> Action:
@@ -166,15 +226,23 @@ def parse(fields: Any) -> Action:
     return _checked(_ACTION, action)
 
 
+def longest_target(capability: str) -> int:
+    """How many characters a request's target may have. One the gateway does not have is
+    bounded as a cluster capability is."""
+    return MAX_WEB_TARGET if capability in WEB_CAPABILITIES else MAX_TARGET
+
+
 def requested(capability: str, target: str) -> Requested:
     """The action a run asks for by a capability and a target, or Refused with the reason.
-    The same check as an item's action, the protected namespaces included."""
+    For the cluster, the same check as an item's action, the protected namespaces included."""
     if capability not in CAPABILITIES:
         *most, last = CAPABILITIES
         raise Refused(
             f"the gateway has no capability {capability!r}: only {', '.join(most)} and {last}"
         )
     verb, names = CAPABILITIES[capability]
+    if capability in WEB_CAPABILITIES:
+        return _checked(_WEB, {"verb": verb, names[0]: target})
     parts: list[str] = target.split("/")
     action: dict[str, Any] = {"verb": verb}
     if capability == "annotate" and len(parts) == len(names) + 1 and parts[-1] == "hard":
@@ -183,14 +251,14 @@ def requested(capability: str, target: str) -> Requested:
     if len(parts) != len(names):
         shape = "/".join(f"<{name}>" for name in names)
         raise Refused(f"the target fails the gateway's check: {capability} takes {shape}")
-    return _checked(_REQUESTED, action | dict(zip(names, parts, strict=True)))
+    return _checked(_ON_CLUSTER, action | dict(zip(names, parts, strict=True)))
 
 
-def called(capability: str, arguments: dict[str, Any]) -> Requested:
+def called(capability: str, arguments: dict[str, Any]) -> OnCluster:
     """The action one of the action tools was called for (homelab#4504), or Refused with the
     reason. The same check again, the protected namespaces included."""
     verb, _ = CAPABILITIES[capability]
-    return _checked(_REQUESTED, arguments | {"verb": verb})
+    return _checked(_ON_CLUSTER, arguments | {"verb": verb})
 
 
 def target_of(capability: str, action: Requested) -> str:
@@ -203,16 +271,18 @@ def target_of(capability: str, action: Requested) -> str:
 
 
 def _checked[A: Requested](known: TypeAdapter[A], action: dict[str, Any]) -> A:
-    """The action, as one of the known ones, once every field and its namespace passed."""
+    """The action, as one of the known ones, once every field passed, and its namespace when it
+    has one."""
     try:
         parsed = known.validate_python(action)
     except ValidationError as error:
         raise Refused(f"the action fails the gateway's check: {first_error(error)}") from None
-    _check_namespace(parsed)
+    if not isinstance(parsed, Web):
+        _check_namespace(parsed)
     return parsed
 
 
-def _check_namespace(action: Requested) -> None:
+def _check_namespace(action: OnCluster) -> None:
     if isinstance(action, Annotate | PauseSync):
         if action.namespace != ARGOCD_NAMESPACE:
             does = "refreshes" if isinstance(action, Annotate) else "pauses the sync of"

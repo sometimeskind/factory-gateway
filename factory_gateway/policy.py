@@ -5,7 +5,8 @@ request here. It is read once, at the start, and a table that can't be read in f
 table: the process stops. A stage or a capability with no row is `never`.
 
 The table can only narrow. What `actions.py` refuses, a protected namespace among it, is
-refused before the table is asked.
+refused before the table is asked. A `web-search` row can only be `never`: there is no search
+provider yet (homelab#4556).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
-from factory_gateway.actions import CAPABILITIES, Requested, first_error
+from factory_gateway.actions import CAPABILITIES, WEB_SEARCH, Requested, first_error
 
 # The longest time limit a run may ask for and a row may allow.
 MAX_MINUTES = 240
@@ -81,6 +82,11 @@ def load(text: str) -> Policy:
         for capability, row in capabilities.items():
             if capability not in CAPABILITIES:
                 raise PolicyError(f"the policy table: {stage} has no capability {capability}")
+            if capability == WEB_SEARCH and row.decision != "never":
+                raise PolicyError(
+                    f"the policy table: {stage}.{capability} can only be never: "
+                    "the gateway has no search provider"
+                )
             for name in row.arguments:
                 if name not in _arguments(capability):
                     raise PolicyError(

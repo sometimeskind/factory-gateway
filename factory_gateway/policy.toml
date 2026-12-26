@@ -11,6 +11,8 @@
 #
 # For scale-to-zero, suspend-cronjob and pause-sync, `max_minutes` is also how long the change
 # may stand: the gateway undoes it when the grant expires.
+#
+# A web-search row can only be `never`: there is no search provider yet (homelab#4556).
 
 [assess]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -19,6 +21,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [incident]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -27,6 +31,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [plan]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -35,6 +41,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [work]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -43,6 +51,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [review]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -51,6 +61,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [deploy-check]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -59,6 +71,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [retro]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -67,6 +81,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [health]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -75,6 +91,8 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }
 
 [digest]
 rollout-restart = { decision = "never", max_minutes = 15 }
@@ -83,3 +101,5 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+web-fetch = { decision = "never", max_minutes = 15 }
+web-search = { decision = "never", max_minutes = 15 }

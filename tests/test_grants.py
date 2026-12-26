@@ -202,6 +202,30 @@ async def test_an_allowed_request_gets_a_stored_grant_that_the_board_has(
     assert WHY not in caplog.text
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["https://example.com/press/manual?page=2/3#oil", "https://example.com/" + "a" * 1980],
+    ids=["url", "longest-url"],
+)
+async def test_an_allowed_web_fetch_gets_a_grant_that_holds_the_whole_url(
+    url: str, world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    answer = await world.ask("web-fetch", url)
+    grant = world.held()
+    assert (grant.capability, grant.target) == ("web-fetch", url)
+    assert (grant.granted_by, grant.recorded) == ("policy work.web-fetch", True)
+    assert (answer["grant"], answer["target"], answer["recorded"]) == (grant.id, url, True)
+    assert [(sent.id, sent.target) for sent in world.board.grants] == [(grant.id, url)]
+    assert world.board.refusals == []
+    [event] = events(caplog)
+    assert (event["outcome"], event["grant"], event["target"]) == ("granted", grant.id, url)
+    # Nothing fetches yet. The grant ends as any does, with nothing to undo.
+    world.now += timedelta(minutes=10)
+    await world.grants.tick()
+    assert world.ends_sent() == [(grant.id, "expired")]
+    assert world.calls == []
+
+
 async def test_a_longer_time_limit_than_the_row_s_is_refused(world: World) -> None:
     told = await world.refused("request_action", asked("rollout-restart", PRESS, 61))
     assert "for at most 60 minutes" in told

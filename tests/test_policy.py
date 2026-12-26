@@ -37,7 +37,9 @@ ROW = 'decision = "auto", max_minutes = 10'
 @pytest.mark.parametrize(
     "text",
     [
-        '[work]\nrollout-restart = { decision = "approver", max_minutes = 10 }',
+        '[work]\nrollout-restart = { decision = "approver" }',
+        '[work]\nrollout-restart = { decision = "approver", max_minutes = 241 }',
+        '[work]\nrollout-restart = { decision = "Approver", max_minutes = 10 }',
         '[work]\nrollout-restart = { decision = "always", max_minutes = 10 }',
         '[work]\nrollout-restart = { decision = "Never", max_minutes = 10 }',
         "[work]\nrollout-restart = { decision = true, max_minutes = 10 }",
@@ -65,9 +67,9 @@ def test_a_table_the_gateway_does_not_know_in_full_is_refused(text: str) -> None
 def test_a_web_search_row_can_only_be_never() -> None:
     with pytest.raises(PolicyError, match=r"work\.web-search can only be never"):
         load(f"[work]\nweb-search = {{ {ROW} }}")
-    with pytest.raises(PolicyError, match="the policy table"):
+    with pytest.raises(PolicyError, match=r"work\.web-search can only be never"):
         load('[work]\nweb-search = { decision = "approver", max_minutes = 10 }')
-    table = load('[work]\nweb-search = { decision = "never", max_minutes = 10 }')
+    table =load('[work]\nweb-search = { decision = "never", max_minutes = 10 }')
     query = requested("web-search", "how to oil a press")
     assert NEVER in str(table.refusal("work", "web-search", query, 10))
 
@@ -94,6 +96,20 @@ def test_a_stage_or_capability_with_no_row_is_never() -> None:
 def test_a_never_row_allows_nothing() -> None:
     table = load('[incident]\nrollout-restart = { decision = "never", max_minutes = 10 }')
     assert NEVER in str(table.refusal("incident", "rollout-restart", RESTART, 1))
+
+
+def test_an_approver_row_has_the_limits_of_an_auto_one_and_needs_an_approver() -> None:
+    rules = "{ namespace = ['widgets'] }"
+    row = f'decision = "approver", max_minutes = 10, arguments = {rules}'
+    table = load(f"[work]\nrollout-restart = {{ {row} }}\ncreate-job = {{ {ROW} }}")
+    assert table.refusal("work", "rollout-restart", RESTART, 10) is None
+    assert "at most 10 minutes" in str(table.refusal("work", "rollout-restart", RESTART, 11))
+    other = requested("rollout-restart", "gears/deployment/press")
+    assert "this namespace" in str(table.refusal("work", "rollout-restart", other, 10))
+    assert table.needs_approver("work", "rollout-restart") is True
+    # An `auto` row, and one that is not there.
+    assert table.needs_approver("work", "create-job") is False
+    assert table.needs_approver("incident", "rollout-restart") is False
 
 
 def test_a_row_bounds_the_time_limit() -> None:

@@ -16,11 +16,13 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from prometheus_client import CollectorRegistry
 
+from factory_gateway.approver import Approvals
 from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
 from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
 from factory_gateway.policy import Policy, load, shipped
+from factory_gateway.prometheus import Prometheus
 from factory_gateway.server import build_server
 from factory_gateway.store import Grant, Store, StoreError
 from tests.test_identity import CLAIMED, ENDED, TOKEN, FakeBoard
@@ -62,6 +64,15 @@ ACTIONS: list[tuple[str, str, dict[str, Any], list[str]]] = [
 each_action = pytest.mark.parametrize(("tool", "target", "arguments", "calls"), ACTIONS)
 
 
+def sample(*values: str) -> httpx.Response:
+    """Prometheus's answer to an instant query, with one sample per value."""
+    result: list[dict[str, Any]] = [
+        {"metric": {}, "value": [1798279936.1, value]} for value in values
+    ]
+    data: dict[str, Any] = {"resultType": "vector", "result": result}
+    return httpx.Response(200, json={"status": "success", "data": data})
+
+
 class World:
     """A gateway on one store, with a board, a clock and an API server of its own."""
 
@@ -73,6 +84,8 @@ class World:
         self.now = NOW
         self.calls: list[str] = []
         self.api_answer: httpx.Response | Exception | None = None
+        self.queries: list[str] = []
+        self.metrics_answer: httpx.Response | Exception = sample("3")
         self.start()
 
     def start(self, policy: Policy = AUTO) -> None:
@@ -81,18 +94,38 @@ class World:
             transport=httpx.MockTransport(self._api), base_url="https://10.96.0.1:443"
         )
         kube = Kube(api, lambda: "token")
-        self.grants = Grants(Store(self.directory), self.board, kube, lambda: self.now)
-        identities = Identities(
-            self.board, CollectorRegistry(), claim_ended=self.grants.claim_ended
+        store = Store(self.directory)
+        self.grants = Grants(store, self.board, kube, lambda: self.now)
+        metrics_api = httpx.AsyncClient(
+            transport=httpx.MockTransport(self._metrics), base_url="http://prometheus.example:9090"
         )
+        self.registry = CollectorRegistry()
+        self.prometheus = Prometheus(metrics_api, self.registry)
+        self.approvals = Approvals(
+            store, self.board, self.grants, policy, self.prometheus, lambda: self.now
+        )
+        identities = Identities(self.board, self.registry, claim_ended=self._claim_ended)
         self.server = build_server(
             identities,
             self.board,
             policy,
             self.grants,
+            self.approvals,
             kube,
             bearer=lambda: self.token,
         )
+
+    def _claim_ended(self, run: str) -> None:
+        """As __main__.py wires it."""
+        self.grants.claim_ended(run)
+        self.approvals.claim_ended(run)
+
+    async def _metrics(self, request: httpx.Request) -> httpx.Response:
+        """Prometheus, which answers every query with the same number."""
+        self.queries.append(request.url.params["query"])
+        if isinstance(self.metrics_answer, Exception):
+            raise self.metrics_answer
+        return self.metrics_answer
 
     async def _api(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(f"{request.method} {request.url.path}")

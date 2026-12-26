@@ -17,11 +17,13 @@ from fastmcp.exceptions import ToolError
 from prometheus_client import CollectorRegistry
 
 from factory_gateway.actions import Annotate
+from factory_gateway.approver import Approvals
 from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
 from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
 from factory_gateway.policy import Policy, load, shipped
+from factory_gateway.prometheus import Prometheus
 from factory_gateway.server import RunTokens, build_server
 from factory_gateway.store import Store
 from tests.test_identity import BOARD_TOKEN, CLAIMED, ENDED, TOKEN, FakeBoard
@@ -54,8 +56,13 @@ def built(identities: Identities, board: FakeBoard, policy: Policy, **options: A
     """The server on an empty store. Its way to the cluster is a real client's, which the
     `http_calls` fixture sees."""
     kube = Kube(httpx.AsyncClient(base_url="https://10.96.0.1:443"), lambda: "token")
-    grants = Grants(Store(Path(tempfile.mkdtemp())), board, kube)
-    return build_server(identities, board, policy, grants, kube, **options)
+    store = Store(Path(tempfile.mkdtemp()))
+    grants = Grants(store, board, kube)
+    prometheus = Prometheus(
+        httpx.AsyncClient(base_url="http://prometheus.example:9090"), CollectorRegistry()
+    )
+    approvals = Approvals(store, board, grants, policy, prometheus)
+    return build_server(identities, board, policy, grants, approvals, kube, **options)
 
 
 @asynccontextmanager
@@ -175,6 +182,9 @@ async def test_the_tools_and_which_of_them_only_read() -> None:
         "whoami": True,
         "factory_history": True,
         "request_action": False,
+        "request_outcome": False,
+        "approval_request": True,
+        "approval_verdict": False,
         "rollout-restart": False,
         "create-job": False,
         "annotate": False,

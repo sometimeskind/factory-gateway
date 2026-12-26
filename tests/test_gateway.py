@@ -8,7 +8,7 @@ import httpx
 import pytest
 from prometheus_client import CollectorRegistry
 
-from factory_gateway.board import BoardError, BoardRefused, Revokes, Run, TokenAnswer
+from factory_gateway.board import BoardError, BoardRefused, Opened, Revokes, Run, TokenAnswer
 from factory_gateway.gateway import Gateway, Metrics
 from factory_gateway.kube import Kube
 from factory_gateway.store import Grant
@@ -54,6 +54,12 @@ class FakeBoard:
 
     async def list_revokes(self) -> Revokes:
         raise AssertionError("the operator's run needs no grant")
+
+    async def open_approver(self, request: str, run: str) -> Opened:
+        raise AssertionError("the operator's run needs no approver")
+
+    async def withdraw_approver(self, item: str) -> None:
+        raise AssertionError("the operator's run needs no approver")
 
 
 class Setup:

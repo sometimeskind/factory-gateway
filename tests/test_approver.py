@@ -619,6 +619,7 @@ async def test_only_the_approver_run_whose_item_names_the_request_reads_and_deci
         ("scale-to-zero", RESTART),
         ("suspend-cronjob", {"namespace": "widgets", "cronjob": "nightly"}),
         ("pause-sync", {"application": "widgets"}),
+        ("web-fetch", {"url": "https://example.com/press"}),
         ("undo_change", {"grant": "8796a5b4c3d2e1f0"}),
         ("keep_change", {"grant": "8796a5b4c3d2e1f0"}),
     ],

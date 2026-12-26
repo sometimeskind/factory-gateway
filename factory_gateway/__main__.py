@@ -29,6 +29,7 @@ from factory_gateway.policy import Policy, shipped
 from factory_gateway.prometheus import Prometheus
 from factory_gateway.server import RunTokens, build_server
 from factory_gateway.store import Store
+from factory_gateway.web import Fetcher
 
 log = logging.getLogger("factory_gateway")
 
@@ -90,7 +91,14 @@ async def serve(settings: Settings, policy: Policy) -> None:
             board, REGISTRY, settings.token_keep_seconds, claim_ended=claim_ended
         )
         mcp = build_server(
-            identities, board, policy, grants, approvals, kube, auth=RunTokens(identities)
+            identities,
+            board,
+            policy,
+            grants,
+            approvals,
+            kube,
+            Fetcher(),
+            auth=RunTokens(identities),
         )
         server = uvicorn.Server(
             uvicorn.Config(

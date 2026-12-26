@@ -134,6 +134,11 @@ until its role's allowlist admits it (chunk 6).
 | `justification` | Why the run needs it: one line, at most 300 characters |
 | `time_limit_minutes` | From 1 to 240. For a change with an undo it is also how long the change stands, unless the run marks it to stay |
 
+One line is what the board takes as one (homelab#4562): not blank, no whitespace at either end,
+and no control or format character, lone surrogate, or line or paragraph separator (Unicode
+categories `Cc`, `Cf`, `Cs`, `Zl` and `Zp`). A looser check here would let through a request that
+the board then does not record. The run's error says which of these it broke, so it can ask again.
+
 | Capability | Target |
 |------------|--------|
 | `rollout-restart` | `<namespace>/<deployment, statefulset or daemonset>/<name>` |

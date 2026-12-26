@@ -7,6 +7,9 @@ table: the process stops. A stage or a capability with no row is `never`.
 The table can only narrow. What `actions.py` refuses, a protected namespace among it, is
 refused before the table is asked. A `web-search` row can only be `never`: there is no search
 provider yet (homelab#4556).
+
+An `auto` row grants what it allows. An `approver` row leaves it to an approver run
+(homelab#4558, approver.py), within the same maximum time and argument rules.
 """
 
 from __future__ import annotations
@@ -32,8 +35,7 @@ class PolicyError(Exception):
 class Row(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    # Two values and no third: `approver` waits for homelab#3699's chunk 4.
-    decision: Literal["auto", "never"]
+    decision: Literal["auto", "approver", "never"]
     max_minutes: Annotated[int, Field(ge=1, le=MAX_MINUTES)]
     # By an argument's name, the only values it may have. One that is not named here has no
     # rule but the gateway's own check.
@@ -52,9 +54,9 @@ class Policy:
 
     def refusal(self, stage: str, capability: str, action: Requested, minutes: int) -> str | None:
         """Why the table does not allow this action to a run of this stage; None when a row
-        allows it."""
+        allows it, by itself or with an approver (`needs_approver`)."""
         row = self.rows.get(stage, {}).get(capability)
-        if row is None or row.decision != "auto":
+        if row is None or row.decision == "never":
             return f"the policy table never allows {capability} to the stage {stage}"
         if minutes > row.max_minutes:
             return (
@@ -68,6 +70,11 @@ class Policy:
                     f"for {capability} to the stage {stage}"
                 )
         return None
+
+    def needs_approver(self, stage: str, capability: str) -> bool:
+        """Whether what the row allows also needs an approver run's approval."""
+        row = self.rows.get(stage, {}).get(capability)
+        return row is not None and row.decision == "approver"
 
 
 def load(text: str) -> Policy:

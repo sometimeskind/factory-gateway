@@ -105,22 +105,31 @@ class Grants:
         self.changing = asyncio.Lock()
 
     async def make(
-        self, who: RunIdentity, capability: str, target: str, justification: str, minutes: int
+        self,
+        who: RunIdentity,
+        capability: str,
+        target: str,
+        justification: str,
+        minutes: int,
+        *,
+        granted_by: str | None = None,
+        grant_id: str | None = None,
     ) -> Grant:
         """A new grant, stored and then sent to the board. The caller has checked the target
-        and the policy table. If the board can't be reached, the grant comes back with
-        `recorded` false: it does not work until a later tick has sent it. Raises NotGranted
-        when the store or the board refuses it."""
+        and the policy table. `granted_by` is the run's policy row unless an approver run
+        allowed it, whose request has chosen the ID too. If the board can't be reached, the
+        grant comes back with `recorded` false: it does not work until a later tick has sent
+        it. Raises NotGranted when the store or the board refuses it."""
         now = self._now()
         grant = Grant(
-            id=secrets.token_hex(8),
+            id=grant_id or secrets.token_hex(8),
             run=who.run,
             stage=who.stage,
             item=who.item,
             capability=capability,
             target=target,
             justification=justification,
-            granted_by=f"policy {who.stage}.{capability}",
+            granted_by=granted_by or f"policy {who.stage}.{capability}",
             granted_at=now,
             minutes=minutes,
             # Whole seconds, rounded down: never later than asked.
@@ -137,6 +146,10 @@ class Grants:
         if grant.settled or grant.ended is not None:
             raise NotGranted("the board did not take the grant")
         return grant
+
+    def find(self, grant_id: str) -> Grant | None:
+        """The grant with this ID as it is now, ended or not; None when none was made."""
+        return self._held.get(grant_id)
 
     async def usable(self, run: str, capability: str, target: str) -> Grant:
         """The grant that lets this run do this now, with the revokes read from the board
@@ -257,7 +270,7 @@ class Grants:
             try:
                 revokes = await self._board.list_revokes()
             except BoardError as error:
-                log.warning("[GATEWAY] the revokes could not be read: %s", _kind(error))
+                log.warning("[GATEWAY] the revokes could not be read: %s", kind(error))
                 reached = False
         self._settle(revokes)
         for grant in self._live():
@@ -299,7 +312,7 @@ class Grants:
         try:
             revokes = await self._board.list_revokes()
         except BoardError as error:
-            log.warning("[GATEWAY] run=%s the revokes could not be read: %s", run, _kind(error))
+            log.warning("[GATEWAY] run=%s the revokes could not be read: %s", run, kind(error))
             raise Unusable(
                 "the board could not be asked for the revokes: try again", grant
             ) from None
@@ -448,7 +461,7 @@ class Grants:
             log.error(
                 "[GATEWAY] grant=%s record_grant refused, not sent again: %s",
                 grant.id,
-                _kind(error),
+                kind(error),
             )
             self._change(grant, settled=True, **told)
             return True
@@ -456,7 +469,7 @@ class Grants:
             log.warning(
                 "[GATEWAY] grant=%s record_grant failed, kept for the next tick: %s",
                 grant.id,
-                _kind(error),
+                kind(error),
             )
             return False
         if grant.ended is not None:
@@ -491,6 +504,6 @@ def _owed(grant: Grant) -> bool:
     return not grant.settled and (grant.ended is not None or not grant.recorded)
 
 
-def _kind(error: BoardError) -> str:
+def kind(error: BoardError) -> str:
     """The kind of failure only: the board's words may quote the justification."""
     return type(error.__cause__).__name__ if error.__cause__ else "no readable answer"

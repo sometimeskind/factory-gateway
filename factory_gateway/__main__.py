@@ -18,6 +18,7 @@ from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 from prometheus_client import REGISTRY, start_http_server
 
+from factory_gateway.approver import Approvals
 from factory_gateway.board import McpBoard
 from factory_gateway.config import ConfigError, Settings, check_service_account, check_store
 from factory_gateway.gateway import Gateway, Metrics
@@ -25,6 +26,7 @@ from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
 from factory_gateway.policy import Policy, shipped
+from factory_gateway.prometheus import Prometheus
 from factory_gateway.server import RunTokens, build_server
 from factory_gateway.store import Store
 
@@ -60,22 +62,36 @@ async def serve(settings: Settings, policy: Policy) -> None:
             yield client
 
     token_file = settings.service_account_dir / "token"
-    async with httpx.AsyncClient(
-        base_url=settings.api_server,
-        verify=str(settings.service_account_dir / "ca.crt"),
-        timeout=30,
-    ) as api:
+    async with (
+        httpx.AsyncClient(
+            base_url=settings.api_server,
+            verify=str(settings.service_account_dir / "ca.crt"),
+            timeout=30,
+        ) as api,
+        # An approver run waits for these reads, and a value that can't be read is unknown.
+        httpx.AsyncClient(base_url=settings.prometheus_url, timeout=5) as metrics_api,
+    ):
         board = McpBoard(board_client)
         kube = Kube(api, lambda: token_file.read_text().strip())
         gateway = Gateway(board, kube, Metrics(REGISTRY))
-        grants = Grants(Store(settings.store_dir), board, kube)
+        store = Store(settings.store_dir)
+        grants = Grants(store, board, kube)
+        prometheus = Prometheus(metrics_api, REGISTRY)
+        approvals = Approvals(store, board, grants, policy, prometheus)
+
+        def claim_ended(run: str) -> None:
+            grants.claim_ended(run)
+            approvals.claim_ended(run)
+
         # The runs' MCP, on its own port: nothing but a run's gateway token gets past its
         # HTTP layer. uvicorn takes SIGTERM for itself while it serves and hands it on when
         # it has stopped, so its end, however it came, also ends the poll loop.
         identities = Identities(
-            board, REGISTRY, settings.token_keep_seconds, claim_ended=grants.claim_ended
+            board, REGISTRY, settings.token_keep_seconds, claim_ended=claim_ended
         )
-        mcp = build_server(identities, board, policy, grants, kube, auth=RunTokens(identities))
+        mcp = build_server(
+            identities, board, policy, grants, approvals, kube, auth=RunTokens(identities)
+        )
         server = uvicorn.Server(
             uvicorn.Config(
                 mcp.http_app(path="/mcp"),
@@ -89,6 +105,8 @@ async def serve(settings: Settings, policy: Policy) -> None:
         )
         serving = asyncio.create_task(server.serve())
         serving.add_done_callback(lambda _: stop.set())
+        # Beside the poll loop, which a Prometheus that does not answer must not hold up.
+        watching = asyncio.create_task(prometheus.watch())
         log.info(
             "[GATEWAY] polling %s every %gs; the runs' MCP on port %d",
             settings.board_url,
@@ -101,9 +119,13 @@ async def serve(settings: Settings, policy: Policy) -> None:
             while not stop.is_set():
                 await gateway.tick()
                 await grants.tick()
+                await approvals.tick()
                 with suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=settings.poll_seconds)
         finally:
+            watching.cancel()
+            with suppress(asyncio.CancelledError):
+                await watching
             server.should_exit = True
             await serving
     log.info("[GATEWAY] stopped")

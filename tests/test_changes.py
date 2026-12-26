@@ -19,7 +19,7 @@ import pytest
 
 from factory_gateway.actions import PROTECTED_NAMESPACES
 from factory_gateway.board import BoardError
-from factory_gateway.policy import shipped
+from factory_gateway.policy import load, shipped
 from factory_gateway.store import Grant, Store, StoreError
 from tests.test_grants import OTHER_TOKEN, World, asked, events
 from tests.test_identity import ENDED, TOKEN
@@ -759,6 +759,21 @@ async def test_a_change_is_not_kept_while_the_board_or_the_table_does_not_allow_
     assert cluster.held().outcome is None
     # The table does not stop an undo.
     assert (await cluster.call("undo_change", {"grant": grant}))["outcome"] == "undone"
+
+
+async def test_a_grant_no_approver_made_keeps_nothing_once_the_row_needs_one(
+    cluster: Cluster,
+) -> None:
+    grant = await cluster.scale()
+    cluster.start(load('[work]\nscale-to-zero = { decision = "approver", max_minutes = 60 }\n'))
+    told = await cluster.refused("keep_change", {"grant": grant})
+    assert "now leaves scale-to-zero to an approver" in told
+    assert cluster.held().outcome is None
+    # An approver's grant does, under the same row.
+    store = Store(cluster.directory)
+    store.save(cluster.held().model_copy(update={"granted_by": "approver 20261222-approver-01"}))
+    cluster.start(load('[work]\nscale-to-zero = { decision = "approver", max_minutes = 60 }\n'))
+    assert (await cluster.call("keep_change", {"grant": grant}))["outcome"] == "kept"
 
 
 @each_settle

@@ -1,4 +1,4 @@
-"""The board, as the gateway sees it: seven MCP tools, as `process:gateway`.
+"""The board, as the gateway sees it: nine MCP tools, as `process:gateway`.
 
 `list_runs` hands out the runs the operator asked for and marks each running as it does:
 a run listed once is never listed again. `record_run` records how one ended. `whose_token`
@@ -7,7 +7,9 @@ says whose token a caller of the gateway's own MCP sent (homelab#3991).
 `record_refusal` keeps a request of a run that the gateway refused (homelab#4470).
 `record_grant` keeps the board's copy of a grant, of its end and of the undo of the change made
 under it, and `list_revokes` answers which grants the operator revoked and which belong to an
-item that has closed (homelab#4504, homelab#4545). The gateway reaches the board through the
+item that has closed (homelab#4504, homelab#4545). `open_approver` opens the item that an
+approver run is started on for one pending request, and `withdraw_approver` closes it
+(homelab#4558). The board never learns the verdict. The gateway reaches the board through the
 private gateway's hostname, which sets the route header the board needs before it accepts a
 static token (factory-board README, "Callers").
 """
@@ -82,6 +84,24 @@ class Revokes:
     closed: Collection[str] = ()
 
 
+# What open_approver may answer, and the only labels of the alert that the gateway takes from it.
+OPENED, ALREADY_OPEN, ITEM_CLOSED = "opened", "already open", "closed"
+ALERT_LABELS = ("alertname", "namespace", "severity")
+_LABEL = re.compile(r"[^\x00-\x1f\x7f-\x9f\u2028\u2029]{1,200}")
+
+
+@dataclass(frozen=True)
+class Opened:
+    """The `approver` item of one request."""
+
+    item: str
+    # False when the item has closed: the board opens no second one for a request.
+    is_open: bool
+    # The alert labels of the incident the asking run holds, and none when it holds no incident.
+    # None when they can't be read.
+    labels: dict[str, str] | None
+
+
 class Board(Protocol):
     async def list_runs(self) -> list[Run]: ...
 
@@ -96,6 +116,10 @@ class Board(Protocol):
     async def record_grant(self, grant: Grant) -> str: ...
 
     async def list_revokes(self) -> Revokes: ...
+
+    async def open_approver(self, request: str, run: str) -> Opened: ...
+
+    async def withdraw_approver(self, item: str) -> None: ...
 
 
 class McpBoard:
@@ -189,6 +213,27 @@ class McpBoard:
         answer = await self._call("list_revokes", {})
         return Revokes(_grant_ids(answer.get("grants")), _grant_ids(answer.get("closed")))
 
+    async def open_approver(self, request: str, run: str) -> Opened:
+        """Open the `approver` item of a request that `run` made. The same call again answers
+        with the same item."""
+        answer = await self._call("open_approver", {"request": request, "run": run})
+        status, shown = answer.get("status"), answer.get("item")
+        item = shown.get("id") if isinstance(shown, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if (
+            status not in (OPENED, ALREADY_OPEN, ITEM_CLOSED)
+            or not isinstance(item, str)
+            or not ITEM_ID.match(item)
+        ):
+            raise BoardError("open_approver answered with no readable status or item")
+        return Opened(item, status != ITEM_CLOSED, _alert_labels(answer.get("labels")))
+
+    async def withdraw_approver(self, item: str) -> None:
+        """Close an `approver` item, whether or not a run holds it. One that has closed stays as
+        it is."""
+        answer = await self._call("withdraw_approver", {"item_id": item})
+        if answer.get("status") not in ("withdrawn", "already closed"):
+            raise BoardError("withdraw_approver answered with no readable status")
+
     async def _call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             async with self._client() as client:
@@ -229,6 +274,18 @@ def _grant_ids(listed: Any) -> list[str]:
         # One that can't be read could be the one that matters.
         raise BoardError("list_revokes answered with an unreadable grant ID")
     return grants
+
+
+def _alert_labels(answered: Any) -> dict[str, str] | None:
+    """The labels the gateway knows, each one line of text, and no other: whatever else came
+    with them is left out. None when one of them, or the whole, can't be read."""
+    if not isinstance(answered, dict):
+        return None
+    given: dict[str, Any] = answered  # pyright: ignore[reportUnknownVariableType]
+    labels = {name: given[name] for name in ALERT_LABELS if name in given}
+    if all(isinstance(text, str) and _LABEL.fullmatch(text) for text in labels.values()):
+        return labels
+    return None
 
 
 def _token_answer(answer: dict[str, Any]) -> TokenAnswer:

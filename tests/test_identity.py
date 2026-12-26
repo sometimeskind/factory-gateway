@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from prometheus_client import CollectorRegistry
 
-from factory_gateway.board import BoardError, Revokes, Run, TokenAnswer
+from factory_gateway.board import BoardError, Opened, Revokes, Run, TokenAnswer
 from factory_gateway.identity import Identities, RunIdentity, TokenRefused
 from factory_gateway.store import Grant
 
@@ -33,6 +33,14 @@ class FakeBoard:
         self.revoked: list[str] | BoardError = []
         self.closed: list[str] = []
         self.revokes_read = 0
+        # The approver items: the ID of each request's, what was asked of the board about them,
+        # and what it answers with.
+        self.items: dict[str, str] = {}
+        self.opened: list[tuple[str, str]] = []
+        self.open_fails: BoardError | None = None
+        self.labels: dict[str, str] | None = {}
+        self.withdrawn: list[str] = []
+        self.withdraw_fails: BoardError | None = None
 
     async def list_runs(self) -> list[Run]:
         return []
@@ -70,6 +78,18 @@ class FakeBoard:
         if isinstance(self.revoked, BoardError):
             raise self.revoked
         return Revokes(self.revoked, self.closed)
+
+    async def open_approver(self, request: str, run: str) -> Opened:
+        self.opened.append((request, run))
+        if self.open_fails is not None:
+            raise self.open_fails
+        item = self.items.setdefault(request, f"apprv{len(self.items):03d}")
+        return Opened(item, item not in self.withdrawn, self.labels)
+
+    async def withdraw_approver(self, item: str) -> None:
+        if self.withdraw_fails is not None:
+            raise self.withdraw_fails
+        self.withdrawn.append(item)
 
 
 class Clock:

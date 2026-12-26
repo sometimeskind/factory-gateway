@@ -8,8 +8,16 @@ from typing import Any
 import httpx
 import pytest
 
-from factory_gateway.actions import Annotate, CreateJob, RolloutRestart
-from factory_gateway.kube import ApiError, Kube
+from factory_gateway.actions import (
+    Annotate,
+    Change,
+    CreateJob,
+    PauseSync,
+    RolloutRestart,
+    ScaleToZero,
+    SuspendCronJob,
+)
+from factory_gateway.kube import ApiError, Kube, undo_line
 
 NOW = datetime(2026, 12, 10, 16, 0, 0, tzinfo=UTC)
 CRONJOB: dict[str, Any] = {
@@ -165,6 +173,81 @@ async def test_a_refresh_merge_patches_the_one_annotation(hard: bool, value: str
     assert request.url.path == "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/widgets"
     assert request.headers["content-type"] == "application/merge-patch+json"
     assert body(request) == {"metadata": {"annotations": {"argocd.argoproj.io/refresh": value}}}
+
+
+# ---- the changes that can be put back; tests/test_changes.py has them end to end ----
+
+SCALE = ScaleToZero(verb="scale to zero", namespace="widgets", resource="statefulset", name="vat")
+SUSPEND = SuspendCronJob(verb="suspend cronjob", namespace="widgets", cronjob="nightly")
+PAUSE = PauseSync(verb="pause sync", namespace="argocd", application="widgets")
+AUTOMATED: dict[str, Any] = {"automated": {}, "retry": {"limit": 2}}
+
+
+@pytest.mark.parametrize(
+    ("change", "kind", "spec", "read", "undo"),
+    [
+        (SCALE, "Scale", {"replicas": 2}, {"replicas": 2}, "spec.replicas back to 2"),
+        # The API leaves out a count of 0.
+        (SCALE, "Scale", {}, {"replicas": 0}, "spec.replicas back to 0"),
+        (SUSPEND, "CronJob", {"suspend": True}, {"suspend": True}, "spec.suspend back to true"),
+        (SUSPEND, "CronJob", {}, {"suspend": False}, "spec.suspend back to false"),
+        (
+            PAUSE,
+            "Application",
+            {"syncPolicy": AUTOMATED},
+            {"syncPolicy": AUTOMATED},
+            "spec.syncPolicy.automated back to {}",
+        ),
+        (
+            PAUSE,
+            "Application",
+            {"project": "default"},
+            {"syncPolicy": None},
+            "spec.syncPolicy.automated back to unset, as it was",
+        ),
+    ],
+)
+async def test_the_earlier_value_is_read_whole_and_told_in_one_line(
+    change: Change, kind: str, spec: dict[str, Any], read: dict[str, Any], undo: str
+) -> None:
+    api = Api(httpx.Response(200, json={"kind": kind, "spec": spec}))
+    assert await api.kube().read(change) == read
+    assert [request.method for request in api.requests] == ["GET"]
+    assert undo_line(change, read) == undo
+
+
+@pytest.mark.parametrize(
+    ("change", "answer"),
+    [
+        (SCALE, {"kind": "StatefulSet", "spec": {"replicas": 2}}),
+        (SCALE, {"kind": "Scale", "spec": {"replicas": "2"}}),
+        (SCALE, {"kind": "Scale", "spec": {"replicas": True}}),
+        (SUSPEND, {"kind": "CronJob", "spec": {"suspend": "no"}}),
+        (PAUSE, {"kind": "Application", "spec": {"syncPolicy": []}}),
+        (PAUSE, {}),
+    ],
+)
+async def test_an_earlier_value_the_gateway_does_not_know_is_an_error(
+    change: Change, answer: dict[str, Any]
+) -> None:
+    api = Api(httpx.Response(200, json=answer))
+    with pytest.raises(ApiError, match="the gateway can read") as error:
+        await api.kube().read(change)
+    assert error.value.refused is False
+
+
+def test_an_undo_is_one_line_within_the_board_s_bound() -> None:
+    odd = {"syncPolicy": {"automated": {"note": "two\nlines\u2028" + "x" * 400}}}
+    line = undo_line(PAUSE, odd)
+    assert len(line) == 300 and line.endswith("…")
+    assert "\n" not in line and "\u2028" not in line
+
+
+async def test_only_what_was_changed_of_a_sync_policy_is_put_back() -> None:
+    paused = {"kind": "Application", "spec": {"syncPolicy": {"retry": {"limit": 5}}}}
+    api = Api(httpx.Response(200, json=paused), httpx.Response(200, json={}))
+    assert await api.kube().restore(PAUSE, {"syncPolicy": AUTOMATED}) is True
+    assert body(api.requests[1]) == {"spec": {"syncPolicy": {"automated": {}}}}
 
 
 async def test_an_api_error_carries_the_status_message() -> None:

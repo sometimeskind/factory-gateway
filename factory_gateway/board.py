@@ -5,8 +5,9 @@ a run listed once is never listed again. `record_run` records how one ended. `wh
 says whose token a caller of the gateway's own MCP sent (homelab#3991).
 `factory_history` reads the factory's history for an assess run (homelab#3540).
 `record_refusal` keeps a request of a run that the gateway refused (homelab#4470).
-`record_grant` keeps the board's copy of a grant and of its end, and `list_revokes` answers
-which grants the operator revoked (homelab#4504). The gateway reaches the board through the
+`record_grant` keeps the board's copy of a grant, of its end and of the undo of the change made
+under it, and `list_revokes` answers which grants the operator revoked and which belong to an
+item that has closed (homelab#4504, homelab#4545). The gateway reaches the board through the
 private gateway's hostname, which sets the route header the board needs before it accepts a
 static token (factory-board README, "Callers").
 """
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -70,6 +71,17 @@ class TokenAnswer:
     item: str | None = None
 
 
+@dataclass(frozen=True)
+class Revokes:
+    """What the board has for the gateway to settle, as grant IDs. Each is listed until its end
+    was sent and, for a grant with an undo, that its change is undone."""
+
+    # The operator revoked it.
+    revoked: Collection[str] = ()
+    # The item its run held has closed.
+    closed: Collection[str] = ()
+
+
 class Board(Protocol):
     async def list_runs(self) -> list[Run]: ...
 
@@ -83,7 +95,7 @@ class Board(Protocol):
 
     async def record_grant(self, grant: Grant) -> str: ...
 
-    async def list_revokes(self) -> list[str]: ...
+    async def list_revokes(self) -> Revokes: ...
 
 
 class McpBoard:
@@ -148,9 +160,9 @@ class McpBoard:
         return status == "recorded"
 
     async def record_grant(self, grant: Grant) -> str:
-        """Send the grant as it is now, its end included once it has one, and answer with its
-        state on the board: `revoked` once the operator took it away, whatever is sent. The
-        same send again changes nothing there."""
+        """Send the grant as it is now, with its end, its undo and the outcome once it has
+        them, and answer with its state on the board: `revoked` once the operator took it away,
+        whatever is sent. The same send again changes nothing there."""
         arguments = {
             "grant": grant.id,
             "run": grant.run,
@@ -162,23 +174,20 @@ class McpBoard:
         }
         if grant.ended is not None:
             arguments["ended"] = grant.ended
+        if grant.undo is not None:
+            arguments["undo"] = grant.undo
+        if grant.outcome is not None:
+            arguments["outcome"] = grant.outcome
         answer = await self._call("record_grant", arguments)
         state = answer.get("state")
         if state not in GRANT_STATES:
             raise BoardError("record_grant answered with no readable state")
         return str(state)
 
-    async def list_revokes(self) -> list[str]:
-        """The IDs of the grants the operator revoked and the gateway has not marked ended."""
+    async def list_revokes(self) -> Revokes:
+        """The grants the operator revoked, and those whose run's item has closed."""
         answer = await self._call("list_revokes", {})
-        listed = answer.get("grants")
-        if not isinstance(listed, list):
-            raise BoardError("list_revokes answered with no list of grants")
-        grants: list[Any] = listed  # pyright: ignore[reportUnknownVariableType]
-        if not all(isinstance(each, str) for each in grants):
-            # One that can't be read could be the one that matters.
-            raise BoardError("list_revokes answered with an unreadable grant ID")
-        return grants
+        return Revokes(_grant_ids(answer.get("grants")), _grant_ids(answer.get("closed")))
 
     async def _call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -209,6 +218,17 @@ def _run(each: Any) -> Run | None:
         requested_at=str(entry.get("requested_at", "")),
         requested_by=str(entry.get("requested_by", "")),
     )
+
+
+def _grant_ids(listed: Any) -> list[str]:
+    """One of list_revokes' two lists."""
+    if not isinstance(listed, list):
+        raise BoardError("list_revokes answered with no list of grants")
+    grants: list[Any] = listed  # pyright: ignore[reportUnknownVariableType]
+    if not all(isinstance(each, str) for each in grants):
+        # One that can't be read could be the one that matters.
+        raise BoardError("list_revokes answered with an unreadable grant ID")
+    return grants
 
 
 def _token_answer(answer: dict[str, Any]) -> TokenAnswer:

@@ -77,23 +77,24 @@ class World:
 
     def start(self, policy: Policy = AUTO) -> None:
         """The gateway's process starts, on what the store holds."""
-        self.grants = Grants(Store(self.directory), self.board, lambda: self.now)
-        identities = Identities(
-            self.board, CollectorRegistry(), claim_ended=self.grants.claim_ended
-        )
         api = httpx.AsyncClient(
             transport=httpx.MockTransport(self._api), base_url="https://10.96.0.1:443"
+        )
+        kube = Kube(api, lambda: "token")
+        self.grants = Grants(Store(self.directory), self.board, kube, lambda: self.now)
+        identities = Identities(
+            self.board, CollectorRegistry(), claim_ended=self.grants.claim_ended
         )
         self.server = build_server(
             identities,
             self.board,
             policy,
             self.grants,
-            Kube(api, lambda: "token"),
+            kube,
             bearer=lambda: self.token,
         )
 
-    def _api(self, request: httpx.Request) -> httpx.Response:
+    async def _api(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(f"{request.method} {request.url.path}")
         if isinstance(self.api_answer, Exception):
             raise self.api_answer
@@ -522,6 +523,15 @@ async def test_the_claim_s_end_ends_the_grant(
     event = events(caplog)[-1]
     assert (event["run"], event["item"], event["outcome"]) == (RUN, "abcdefgh", "refused")
     await world.grants.tick()
+    assert world.ends_sent() == [(grant, "claim-ended")]
+    assert world.calls == []
+
+
+async def test_the_item_s_close_ends_the_grant_without_a_call(world: World) -> None:
+    grant = (await world.ask())["grant"]
+    world.board.closed = [grant]
+    for _ in range(3):
+        await world.grants.tick()
     assert world.ends_sent() == [(grant, "claim-ended")]
     assert world.calls == []
 

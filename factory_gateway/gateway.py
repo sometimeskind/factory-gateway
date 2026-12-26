@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -159,8 +159,13 @@ class Gateway:
 async def execute(kube: Kube, action: Action) -> tuple[int, str]:
     """Make the action's call, once: its exit status, and the one line that says how it went.
     A granted call of a run (server.py) is made here too."""
+    return await attempt(kube.execute(action))
+
+
+async def attempt(call: Awaitable[str]) -> tuple[int, str]:
+    """The same for any one call on the cluster."""
     try:
-        return OK, _line(await kube.execute(action))
+        return OK, _line(await call)
     except ApiError as error:
         return FAILED, _line(error.line)
     except Exception as error:

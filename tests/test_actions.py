@@ -7,9 +7,13 @@ import pytest
 from factory_gateway.actions import (
     PROTECTED_NAMESPACES,
     Annotate,
+    Change,
     CreateJob,
+    PauseSync,
     Refused,
     RolloutRestart,
+    ScaleToZero,
+    SuspendCronJob,
     called,
     parse,
     requested,
@@ -34,6 +38,13 @@ ANNOTATE: dict[str, Any] = {
     "application": "widgets",
     "hard": False,
 }
+SCALE: dict[str, Any] = RESTART | {"verb": "scale to zero"}
+SUSPEND: dict[str, Any] = {
+    "verb": "suspend cronjob",
+    "namespace": "widgets",
+    "cronjob": "nightly",
+}
+PAUSE: dict[str, Any] = {"verb": "pause sync", "namespace": "argocd", "application": "widgets"}
 
 
 def item(action: Any, **overrides: Any) -> dict[str, Any]:
@@ -85,6 +96,10 @@ def test_an_item_that_is_not_a_plain_kubectl_item_is_refused(fields: Any, says: 
     [
         {"verb": "delete", "namespace": "widgets", "resource": "pod", "name": "press-0"},
         {"verb": "scale", "namespace": "widgets"},
+        # A run's own, under a grant: the operator's `run` has none of them.
+        SCALE,
+        SUSPEND,
+        PAUSE,
         {"verb": "exec"},
         {"namespace": "widgets"},
         {"verb": 7},
@@ -183,6 +198,22 @@ def test_a_target_names_the_same_action_as_an_item(
     assert target_of(capability, called(capability, arguments)) == target
 
 
+@pytest.mark.parametrize(
+    ("capability", "target", "action"),
+    [
+        ("scale-to-zero", "widgets/deployment/press", ScaleToZero.model_validate(SCALE)),
+        ("suspend-cronjob", "widgets/nightly", SuspendCronJob.model_validate(SUSPEND)),
+        ("pause-sync", "argocd/widgets", PauseSync.model_validate(PAUSE)),
+    ],
+)
+def test_a_target_names_a_change_as_its_tool_s_arguments_do(
+    capability: str, target: str, action: Change
+) -> None:
+    assert requested(capability, target) == action
+    assert called(capability, action.model_dump(exclude={"verb"})) == action
+    assert target_of(capability, action) == target
+
+
 def test_a_tool_s_argument_can_t_hold_another_part_of_the_target() -> None:
     with pytest.raises(Refused, match="fails the gateway's check"):
         called("annotate", {"namespace": "argocd", "application": "widgets/hard"})
@@ -192,7 +223,7 @@ def test_a_tool_s_argument_can_t_hold_another_part_of_the_target() -> None:
 
 @pytest.mark.parametrize("capability", ["delete", "scale", "rollout restart", ""])
 def test_a_capability_the_gateway_does_not_have_is_refused(capability: str) -> None:
-    with pytest.raises(Refused, match="only rollout-restart, create-job and annotate"):
+    with pytest.raises(Refused, match=r"only rollout-restart, create-job, .* and pause-sync$"):
         requested(capability, "widgets/deployment/press")
 
 
@@ -208,6 +239,10 @@ def test_a_capability_the_gateway_does_not_have_is_refused(capability: str) -> N
         ("create-job", "widgets/nightly/" + "a" * 64),
         ("annotate", "argocd/widgets/soft"),
         ("annotate", "argocd/widgets/hard/hard"),
+        ("scale-to-zero", "widgets/daemonset/press"),
+        ("scale-to-zero", "widgets/press"),
+        ("suspend-cronjob", "widgets/cronjob/nightly"),
+        ("pause-sync", "argocd/widgets/hard"),
     ],
 )
 def test_a_target_off_the_rules_is_refused_and_not_quoted(capability: str, target: str) -> None:
@@ -222,8 +257,15 @@ def test_a_run_s_target_is_not_in_a_protected_namespace(namespace: str) -> None:
         requested("rollout-restart", f"{namespace}/deployment/press")
     with pytest.raises(Refused, match="protected namespace"):
         requested("create-job", f"{namespace}/nightly/nightly-manual-1")
+    for resource in ("deployment", "statefulset"):
+        with pytest.raises(Refused, match="protected namespace"):
+            requested("scale-to-zero", f"{namespace}/{resource}/press")
+    with pytest.raises(Refused, match="protected namespace"):
+        requested("suspend-cronjob", f"{namespace}/nightly")
 
 
-def test_a_run_s_refresh_is_in_argocd_only() -> None:
+@pytest.mark.parametrize("capability", ["annotate", "pause-sync"])
+@pytest.mark.parametrize("namespace", ["widgets", "monitoring"])
+def test_a_run_s_application_is_in_argocd_only(capability: str, namespace: str) -> None:
     with pytest.raises(Refused, match="argocd only"):
-        requested("annotate", "widgets/press")
+        requested(capability, f"{namespace}/press")

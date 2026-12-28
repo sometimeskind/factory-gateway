@@ -530,8 +530,9 @@ complete, in which case it may have taken effect.
 
 `web-fetch` takes a `url` and GETs it (homelab#4563, chunk 3 of homelab#4535;
 `factory_gateway/web.py`). There is no tool for `web-search`: nothing here searches the web. Every
-shipped row is `never`, so no run has a grant for a fetch yet, and the gateway's pod can't reach
-the internet before chunk 5.
+shipped `web-fetch` row is `never`, so no run has a grant for a fetch yet. The gateway's pod may
+reach public IPv4 addresses on TCP ports 80 and 443, by its network policy in homelab
+(homelab#4580, chunk 5).
 
 **A call is checked as an action tool's is**: the run's claim, which is no approver run's, the
 URL's form, the run's grant for `web-fetch` on that exact URL, and the policy table asked again. A

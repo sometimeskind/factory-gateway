@@ -650,5 +650,6 @@ Everything runs in the image's dev stage with podman: `just lint`, `just typeche
 `ghcr.io/sometimeskind/factory-gateway` on a merge to `main`, labelled with
 `org.opencontainers.image.revision`. homelab pins the image by digest.
 
-Every PR needs the operator's approval of its head (`approve_every_pr` in homelab's
-`factory/factory.toml`, and `CODEOWNERS`, which homelab's `github/` manages).
+Every PR needs the operator's approval of its head (`approve_every_pr` in
+`sometimeskind/factory`'s `factory/factory.toml`, and `CODEOWNERS`, which homelab's
+`github/` manages).

@@ -125,8 +125,9 @@ homelab#4421), or for the fetch of one URL or a search on the web (homelab#4556,
 homelab#4535). It calls nothing on either. A request that passes every check below gets a grant
 ([Grants](#grants), homelab#4504, chunk 5), or waits for an approver run first
 ([The approver](#the-approver)); any other is refused and recorded on the board as
-`wanted`. Every shipped row is `never`, so today each one is refused. No run can call the tool
-until its role's allowlist admits it (chunk 6).
+`wanted`. Every shipped row is `never`, so today each one is refused. A run can call the tool only
+if its role's allowlist admits it. Those of `assess`, `deploy-check`, `incident`, `plan`, `review`
+and `work` do.
 
 | Field | Holds |
 |-------|-------|
@@ -228,8 +229,9 @@ rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace
 ## The approver
 
 Where the row says `approver`, a run with a fresh context decides on the request (homelab#4558,
-chunk 4 of homelab#4532; `factory_gateway/approver.py`). No shipped row does, and the factory
-starts no approver run yet (chunk 5).
+chunk 4 of homelab#4532; `factory_gateway/approver.py`). The factory's `approver` stage makes that
+run, and it is switched on (homelab#4574, chunk 5). No shipped row says `approver`, so no approver
+item is opened and no approver run starts today.
 
 | Tool | Who | |
 |------|-----|-|

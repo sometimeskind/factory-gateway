@@ -7,10 +7,13 @@ protocol. homelab tests the functions themselves against a real Postgres. Every 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import ssl
 import struct
 import threading
+from base64 import b64encode
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -533,22 +536,35 @@ def message(kind: bytes, body: bytes = b"") -> bytes:
     return kind + struct.pack("!i", len(body) + 4) + body
 
 
+PASSWORD, SALT, ROUNDS = "word", b"a salt of the server", 4096
+
+
+def base64(raw: bytes) -> str:
+    return b64encode(raw).decode()
+
+
+def signed(key: bytes, text: bytes) -> bytes:
+    return hmac.digest(key, text, "sha256")
+
+
 class Server:
-    """One connection's worth of a Postgres server: TLS, a password, and one result, as text, for
-    whatever is asked."""
+    """One connection's worth of a Postgres server: TLS, the login by SCRAM that the real one asks
+    for, and one result, as text, for whatever is asked."""
 
     def __init__(self, pem: Path, columns: tuple[str, ...], types: list[int]) -> None:
         self.tls = True
         self.error: bytes | None = None
         self.row: list[str | None] = []
         self.settings: dict[str, str] = {}
-        self.password = ""
+        self.mechanism = ""
         self.statements: list[str] = []
         self.bound: list[bytes] = []
         # What came after TLS was refused.
         self.in_clear = b""
         self._context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         self._context.load_cert_chain(pem)
+        text = pem.read_text()
+        self._certificate = ssl.PEM_cert_to_DER_cert(text[text.index("-----BEGIN CERTIFICATE") :])
         self._described = struct.pack("!h", len(columns)) + b"".join(
             name.encode() + b"\0" + struct.pack("!ihihih", 0, 0, oid, -1, -1, 0)
             for name, oid in zip(columns, types, strict=True)
@@ -588,14 +604,38 @@ class Server:
         def receive() -> bytes:
             return stream.read(struct.unpack("!i", stream.read(4))[0] - 4)
 
+        def ask(step: int, body: bytes = b"") -> None:
+            send(message(b"R", struct.pack("!i", step) + body))
+
+        def answer() -> bytes:
+            assert stream.read(1) == b"p"
+            return receive()
+
         ready = message(b"Z", b"I")
         *pairs, _, _ = receive()[4:].decode().split("\0")
         self.settings = dict(zip(pairs[::2], pairs[1::2], strict=True))
-        # Ask for the password as it is, which is what a test can compare.
-        send(message(b"R", struct.pack("!i", 3)))
-        assert stream.read(1) == b"p"
-        self.password = receive().rstrip(b"\0").decode()
-        send(message(b"R", struct.pack("!i", 0)), ready)
+
+        # RFC 5802, bound to the certificate (RFC 5929, tls-server-end-point).
+        ask(10, b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0")
+        mechanism, _, first = answer().partition(b"\0")
+        self.mechanism = mechanism.decode()
+        header, bare = first[4:].decode().split(",,", 1)
+        nonce = bare.partition("r=")[2]
+        challenge = f"r={nonce}server,s={base64(SALT)},i={ROUNDS}"
+        ask(11, challenge.encode())
+        final, _, proof = answer().decode().partition(",p=")
+        salted = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), SALT, ROUNDS)
+        agreed = f"{bare},{challenge},{final}".encode()
+        key = signed(salted, b"Client Key")
+        signature = signed(hashlib.sha256(key).digest(), agreed)
+        proven = bytes(a ^ b for a, b in zip(key, signature, strict=True))
+        binding = f"{header},,".encode() + hashlib.sha256(self._certificate).digest()
+        if final != f"c={base64(binding)},r={nonce}server" or proof != base64(proven):
+            send(message(b"E", b"SFATAL\0C28P01\0Mno login for press_app\0\0"))
+            return
+        ask(12, b"v=" + base64(signed(signed(salted, b"Server Key"), agreed)).encode())
+        ask(0)
+        send(ready)
         described = message(b"T", self._described)
         values = struct.pack("!h", len(self.row))
         for value in self.row:
@@ -627,8 +667,8 @@ class Server:
                     assert kind == b"H"
 
 
-def connected_to(server: Server) -> Databases:
-    return Databases(connector("127.0.0.1", server.port, "reader", "word"), NAMES)
+def connected_to(server: Server, password: str = PASSWORD) -> Databases:
+    return Databases(connector("127.0.0.1", server.port, "reader", password), NAMES)
 
 
 @pytest.fixture
@@ -645,7 +685,8 @@ async def test_the_real_client_sends_one_select_over_tls_and_reads_its_types(pem
     assert server.statements == [EACH["table_bloat"][0]]
     assert (server.settings["user"], server.settings["database"]) == ("reader", "widgets")
     assert server.settings["statement_timeout"] == "15000"
-    assert server.password == "word"
+    # The login is good for a connection to this certificate only.
+    assert server.mechanism == "SCRAM-SHA-256-PLUS"
 
 
 async def test_the_real_client_sends_the_seconds_apart_from_the_statement(pem: Path) -> None:
@@ -669,6 +710,17 @@ async def test_the_real_client_s_error_is_told_by_the_server_s_code(pem: Path) -
     await server.ended()
 
 
+async def test_a_login_that_is_refused_is_told_by_the_server_s_code(pem: Path) -> None:
+    server = Server(pem, READINGS["table_bloat"], BLOAT_TYPES)
+    with pytest.raises(NotRead) as raised:
+        await connected_to(server, "another").read("widgets", reading_of("table_bloat", None))
+    assert raised.value.reason == (
+        "the database could not be reached (the server's error code 28P01)"
+    )
+    await server.ended()
+    assert server.statements == []
+
+
 async def test_the_password_is_not_sent_to_a_server_without_tls(pem: Path) -> None:
     server = Server(pem, READINGS["table_bloat"], BLOAT_TYPES)
     server.tls = False
@@ -681,6 +733,6 @@ async def test_the_password_is_not_sent_to_a_server_without_tls(pem: Path) -> No
 async def test_a_server_that_is_not_there_is_a_failure() -> None:
     with create_server(("127.0.0.1", 0)) as listener:
         port = listener.getsockname()[1]
-    databases = Databases(connector("127.0.0.1", port, "reader", "word"), NAMES)
+    databases = Databases(connector("127.0.0.1", port, "reader", PASSWORD), NAMES)
     with pytest.raises(NotRead, match="the database could not be reached"):
         await databases.read("widgets", reading_of("table_sizes", None))

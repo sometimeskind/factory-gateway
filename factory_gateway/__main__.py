@@ -21,6 +21,7 @@ from prometheus_client import REGISTRY, start_http_server
 from factory_gateway.approver import Approvals
 from factory_gateway.board import McpBoard
 from factory_gateway.config import ConfigError, Settings, check_service_account, check_store
+from factory_gateway.database import Databases, connector
 from factory_gateway.gateway import Gateway, Metrics
 from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
@@ -79,6 +80,16 @@ async def serve(settings: Settings, policy: Policy) -> None:
         grants = Grants(store, board, kube)
         prometheus = Prometheus(metrics_api, REGISTRY)
         approvals = Approvals(store, board, grants, policy, prometheus)
+        # It connects for a call only, so a Postgres that is down does not stop the gateway.
+        databases = Databases(
+            connector(
+                settings.db_metadata_host,
+                settings.db_metadata_port,
+                settings.db_metadata_user,
+                settings.db_metadata_password,
+            ),
+            settings.db_metadata_databases,
+        )
 
         def claim_ended(run: str) -> None:
             grants.claim_ended(run)
@@ -98,6 +109,7 @@ async def serve(settings: Settings, policy: Policy) -> None:
             approvals,
             kube,
             Fetcher(),
+            databases,
             auth=RunTokens(identities),
         )
         server = uvicorn.Server(

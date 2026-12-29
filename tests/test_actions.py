@@ -9,6 +9,7 @@ from factory_gateway.actions import (
     Annotate,
     Change,
     CreateJob,
+    DatabaseMetadata,
     PauseSync,
     Refused,
     RolloutRestart,
@@ -271,6 +272,26 @@ def test_a_run_s_target_is_not_in_a_protected_namespace(namespace: str) -> None:
 def test_a_run_s_application_is_in_argocd_only(capability: str, namespace: str) -> None:
     with pytest.raises(Refused, match="argocd only"):
         requested(capability, f"{namespace}/press")
+
+
+# ---- a database's metadata ----
+
+
+@pytest.mark.parametrize("database", ["widgets", "press_v1", "a" * 63, "postgres"])
+def test_a_database_is_a_target_of_its_own(database: str) -> None:
+    # `postgres` is a protected namespace too: this is no write there.
+    action = requested("database-metadata", database)
+    assert action == DatabaseMetadata(verb="database metadata", database=database)
+    assert target_of("database-metadata", action) == database
+
+
+@pytest.mark.parametrize(
+    "database", ["", "Widgets", "widgets/press", "widgets;", "wid gets", 'widgets"', "a" * 64]
+)
+def test_a_database_off_the_rules_is_refused_and_not_quoted(database: str) -> None:
+    with pytest.raises(Refused, match="fails the gateway's check: database") as refused:
+        requested("database-metadata", database)
+    assert not database or database not in refused.value.reason
 
 
 # ---- what a run asks of the web ----

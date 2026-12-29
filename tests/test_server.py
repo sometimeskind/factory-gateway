@@ -19,6 +19,7 @@ from prometheus_client import CollectorRegistry
 from factory_gateway.actions import Annotate
 from factory_gateway.approver import Approvals
 from factory_gateway.board import BoardError, BoardRefused, TokenAnswer
+from factory_gateway.database import Connection, Databases
 from factory_gateway.grants import Grants
 from factory_gateway.identity import Identities
 from factory_gateway.kube import Kube
@@ -61,6 +62,14 @@ def no_connection() -> httpx.AsyncBaseTransport:
 NO_WEB = Fetcher(no_connection)
 
 
+def no_database(database: str) -> Connection:
+    raise AssertionError("a test has no Postgres")
+
+
+# Likewise for database-metadata, which test_database.py tests. The names are its own.
+NO_DATABASE = Databases(no_database, ("gears", "widgets"))
+
+
 def built(identities: Identities, board: FakeBoard, policy: Policy, **options: Any) -> Any:
     """The server on an empty store. Its way to the cluster is a real client's, which the
     `http_calls` fixture sees."""
@@ -71,7 +80,9 @@ def built(identities: Identities, board: FakeBoard, policy: Policy, **options: A
         httpx.AsyncClient(base_url="http://prometheus.example:9090"), CollectorRegistry()
     )
     approvals = Approvals(store, board, grants, policy, prometheus)
-    return build_server(identities, board, policy, grants, approvals, kube, NO_WEB, **options)
+    return build_server(
+        identities, board, policy, grants, approvals, kube, NO_WEB, NO_DATABASE, **options
+    )
 
 
 @asynccontextmanager
@@ -201,6 +212,7 @@ async def test_the_tools_and_which_of_them_only_read() -> None:
         "suspend-cronjob": False,
         "pause-sync": False,
         "web-fetch": True,
+        "database-metadata": True,
         "undo_change": False,
         "keep_change": False,
     }
@@ -363,6 +375,7 @@ AUTO = load(
     'suspend-cronjob = { decision = "auto", max_minutes = 60 }\n'
     'pause-sync = { decision = "auto", max_minutes = 60 }\n'
     'web-fetch = { decision = "auto", max_minutes = 60 }\n'
+    'database-metadata = { decision = "auto", max_minutes = 60 }\n'
 )
 
 

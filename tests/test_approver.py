@@ -38,6 +38,7 @@ TABLE = load(
     'create-job = { decision = "approver", max_minutes = 60 }\n'
     'annotate = { decision = "approver", max_minutes = 60 }\n'
     'web-fetch = { decision = "approver", max_minutes = 60 }\n'
+    'database-metadata = { decision = "approver", max_minutes = 60 }\n'
 )
 APPROVER_TOKEN = "gateway-token-of-an-approver-0123456789abcd"
 APPROVER_RUN = "20261222-approver-01"
@@ -251,6 +252,7 @@ async def test_a_grant_s_end_shows_at_a_later_poll(world: Pending) -> None:
         ("create-job", "velero/nightly/nightly-manual-1", 10, "a protected namespace"),
         ("rollout-restart", "widgets/deployment/The Press", 10, "fails the gateway's check"),
         ("web-fetch", "https://user@example.com/press", 10, "no user or password"),
+        ("database-metadata", "springs", 10, "no metadata of this database"),
         ("rollout-restart", PRESS, 61, "for at most 60 minutes"),
         ("pause-sync", "argocd/widgets", 10, "never allows pause-sync"),
         ("delete", "widgets/pvc/press", 10, "has no capability"),
@@ -562,6 +564,15 @@ async def test_a_url_is_marked_as_the_requester_s_text(world: Pending) -> None:
     assert world.queries == []
 
 
+async def test_no_metric_is_read_for_a_database(world: Pending) -> None:
+    await world.request("database-metadata", "widgets")
+    seen = await world.as_approver("approval_request", {})
+    # One of the gateway's own list, so not the requester's text.
+    assert (seen["capability"], seen["target"]) == ("database-metadata", "widgets")
+    assert seen["metrics"] == {}
+    assert world.queries == []
+
+
 async def test_metrics_that_can_t_be_read_are_unknown_and_the_verdict_still_counts(
     world: Pending,
 ) -> None:
@@ -620,6 +631,7 @@ async def test_only_the_approver_run_whose_item_names_the_request_reads_and_deci
         ("suspend-cronjob", {"namespace": "widgets", "cronjob": "nightly"}),
         ("pause-sync", {"application": "widgets"}),
         ("web-fetch", {"url": "https://example.com/press"}),
+        ("database-metadata", {"database": "widgets", "reading": "table_sizes"}),
         ("undo_change", {"grant": "8796a5b4c3d2e1f0"}),
         ("keep_change", {"grant": "8796a5b4c3d2e1f0"}),
     ],

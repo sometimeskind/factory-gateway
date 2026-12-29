@@ -26,7 +26,8 @@ def test_every_shipped_row_is_never() -> None:
         "digest",
     }
     assert all(set(capabilities) == set(CAPABILITIES) for capabilities in rows.values())
-    assert all({"web-fetch", "web-search"} <= set(capabilities) for capabilities in rows.values())
+    named = {"web-fetch", "web-search", "database-metadata"}
+    assert all(named <= set(capabilities) for capabilities in rows.values())
     decisions = {row.decision for capabilities in rows.values() for row in capabilities.values()}
     assert decisions == {"never"}
 
@@ -82,6 +83,17 @@ def test_a_web_fetch_row_may_be_auto() -> None:
     rules = "{ url = ['https://example.com/mill'] }"
     table = load(f"[work]\nweb-fetch = {{ {ROW}, arguments = {rules} }}")
     assert "does not allow this url" in str(table.refusal("work", "web-fetch", page, 10))
+
+
+def test_a_database_metadata_row_can_limit_the_database_and_nothing_else() -> None:
+    rules = "{ database = ['widgets'] }"
+    table = load(f"[work]\ndatabase-metadata = {{ {ROW}, arguments = {rules} }}")
+    for database, says in (("widgets", None), ("gears", "does not allow this database")):
+        action = requested("database-metadata", database)
+        refusal = table.refusal("work", "database-metadata", action, 10)
+        assert refusal is None if says is None else says in str(refusal)
+    with pytest.raises(PolicyError, match="has no argument reading"):
+        load(f"[work]\ndatabase-metadata = {{ {ROW}, arguments = {{ reading = ['x'] }} }}")
 
 
 def test_a_stage_or_capability_with_no_row_is_never() -> None:

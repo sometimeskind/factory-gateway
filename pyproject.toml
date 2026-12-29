@@ -11,6 +11,7 @@ dependencies = [
     "fastmcp>=4.2.10,<5",
     "httpx>=0.29.0,<1",
     "prometheus-client>=0.27.0,<1",
+    "pg8000>=1.31.5,<2",
 ]
 
 [project.scripts]

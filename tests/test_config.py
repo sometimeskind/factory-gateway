@@ -13,6 +13,11 @@ ENV = {
     "KUBERNETES_SERVICE_PORT": "443",
     "FACTORY_GATEWAY_STORE_DIR": "/var/lib/factory-gateway",
     "FACTORY_GATEWAY_PROMETHEUS_URL": "http://prometheus.example:9090",
+    "FACTORY_GATEWAY_DB_METADATA_HOST": "postgres.example",
+    "FACTORY_GATEWAY_DB_METADATA_PORT": "5432",
+    "FACTORY_GATEWAY_DB_METADATA_DATABASES": "widgets, press_v1",
+    "FACTORY_GATEWAY_DB_METADATA_USER": "reader",
+    "FACTORY_GATEWAY_DB_METADATA_PASSWORD": "p" * 32,
 }
 
 
@@ -24,6 +29,9 @@ def test_the_settings_and_their_defaults() -> None:
     assert settings.prometheus_url == "http://prometheus.example:9090"
     assert (settings.poll_seconds, settings.metrics_port) == (5.0, 9090)
     assert (settings.mcp_host, settings.mcp_port, settings.token_keep_seconds) == ("", 8000, 5.0)
+    assert (settings.db_metadata_host, settings.db_metadata_port) == ("postgres.example", 5432)
+    assert settings.db_metadata_databases == ("widgets", "press_v1")
+    assert (settings.db_metadata_user, settings.db_metadata_password) == ("reader", "p" * 32)
 
 
 def test_the_runs_mcp_can_be_set() -> None:
@@ -74,6 +82,15 @@ def test_the_poll_and_port_can_be_set() -> None:
         ({"FACTORY_GATEWAY_PROMETHEUS_URL": ""}, "PROMETHEUS_URL is not set"),
         ({"FACTORY_GATEWAY_PROMETHEUS_URL": "prometheus:9090"}, "PROMETHEUS_URL must be an http"),
         ({"FACTORY_GATEWAY_PROMETHEUS_URL": "http://"}, "PROMETHEUS_URL must be an http"),
+        ({"FACTORY_GATEWAY_DB_METADATA_HOST": ""}, "METADATA_HOST is not set"),
+        ({"FACTORY_GATEWAY_DB_METADATA_HOST": "postgres://db"}, "METADATA_HOST must be a host"),
+        ({"FACTORY_GATEWAY_DB_METADATA_PORT": ""}, "METADATA_PORT is not set"),
+        ({"FACTORY_GATEWAY_DB_METADATA_PORT": "0"}, "METADATA_PORT must be between 1 and 65535"),
+        ({"FACTORY_GATEWAY_DB_METADATA_DATABASES": ""}, "DATABASES is not set"),
+        ({"FACTORY_GATEWAY_DB_METADATA_DATABASES": "widgets,"}, "DATABASES must be database names"),
+        ({"FACTORY_GATEWAY_DB_METADATA_DATABASES": "wid gets"}, "DATABASES must be database names"),
+        ({"FACTORY_GATEWAY_DB_METADATA_USER": ""}, "METADATA_USER is not set"),
+        ({"FACTORY_GATEWAY_DB_METADATA_PASSWORD": " "}, "METADATA_PASSWORD is not set"),
         ({"FACTORY_GATEWAY_POLL_SECONDS": "0"}, "between 1 and 300"),
         ({"FACTORY_GATEWAY_POLL_SECONDS": "soon"}, "not a number"),
         ({"FACTORY_GATEWAY_METRICS_PORT": "80"}, "between 1024 and 65535"),

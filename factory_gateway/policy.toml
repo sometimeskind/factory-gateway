@@ -25,6 +25,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -35,6 +36,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -45,6 +47,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -55,6 +58,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -65,6 +69,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -75,6 +80,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -85,6 +91,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -95,6 +102,7 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }
 
@@ -105,5 +113,6 @@ annotate = { decision = "never", max_minutes = 15 }
 scale-to-zero = { decision = "never", max_minutes = 15 }
 suspend-cronjob = { decision = "never", max_minutes = 15 }
 pause-sync = { decision = "never", max_minutes = 15 }
+database-metadata = { decision = "never", max_minutes = 15 }
 web-fetch = { decision = "never", max_minutes = 15 }
 web-search = { decision = "never", max_minutes = 15 }

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from factory_gateway.actions import DATABASE_NAME
 
 SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
@@ -27,6 +30,13 @@ class Settings:
     store_dir: Path
     # Where the metric values an approver sees are read (prometheus.py), without a path.
     prometheus_url: str
+    # Where a run's database metadata is read (database.py), the login for it, and the databases
+    # that have the functions.
+    db_metadata_host: str
+    db_metadata_port: int
+    db_metadata_databases: tuple[str, ...]
+    db_metadata_user: str
+    db_metadata_password: str
     poll_seconds: float = 5.0
     metrics_port: int = 9090
     # The MCP for factory runs (homelab#3991). "" binds every address of both families
@@ -58,12 +68,21 @@ class Settings:
         parts = urlsplit(prometheus_url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ConfigError("FACTORY_GATEWAY_PROMETHEUS_URL must be an http:// or https:// URL")
+        db_host = _required(env, "FACTORY_GATEWAY_DB_METADATA_HOST")
+        if not re.fullmatch(r"[A-Za-z0-9.:-]+", db_host):
+            raise ConfigError("FACTORY_GATEWAY_DB_METADATA_HOST must be a host's name or address")
+        _required(env, "FACTORY_GATEWAY_DB_METADATA_PORT")
         return cls(
             board_url=board_url,
             board_token=token,
             api_server=f"https://{host}:{port}",
             store_dir=store_dir,
             prometheus_url=prometheus_url,
+            db_metadata_host=db_host,
+            db_metadata_port=int(_number(env, "FACTORY_GATEWAY_DB_METADATA_PORT", 5432, 1, 65535)),
+            db_metadata_databases=_databases(env, "FACTORY_GATEWAY_DB_METADATA_DATABASES"),
+            db_metadata_user=_required(env, "FACTORY_GATEWAY_DB_METADATA_USER"),
+            db_metadata_password=_required(env, "FACTORY_GATEWAY_DB_METADATA_PASSWORD"),
             poll_seconds=_number(env, "FACTORY_GATEWAY_POLL_SECONDS", 5.0, 1.0, 300.0),
             metrics_port=int(_number(env, "FACTORY_GATEWAY_METRICS_PORT", 9090, 1024, 65535)),
             mcp_host=env.get("FACTORY_GATEWAY_MCP_HOST", "").strip(),
@@ -95,6 +114,14 @@ def _required(env: Mapping[str, str], name: str) -> str:
     if not value:
         raise ConfigError(f"{name} is not set")
     return value
+
+
+def _databases(env: Mapping[str, str], name: str) -> tuple[str, ...]:
+    """The names between the commas."""
+    names = tuple(each.strip() for each in _required(env, name).split(","))
+    if not all(re.fullmatch(DATABASE_NAME, each) for each in names):
+        raise ConfigError(f"{name} must be database names with a comma between them")
+    return names
 
 
 def _number(env: Mapping[str, str], name: str, default: float, low: float, high: float) -> float:

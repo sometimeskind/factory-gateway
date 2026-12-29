@@ -6,12 +6,13 @@ the run, makes the API call that the item's typed fields describe, once, and rec
 result on the item. No agent holds its credential, and it runs no `kubectl` binary.
 
 It also serves the factory's runs an MCP that knows which run is calling
-([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). Seven of that MCP's
-tools touch nothing on the cluster: `whoami`, `factory_history`, `request_action`
+([Run identity](#run-identity), homelab#3991, chunk 2 of homelab#3699). Eight of that MCP's
+tools change nothing on the cluster: `whoami`, `factory_history`, `request_action`
 ([A run's request](#a-runs-request)), `request_outcome`, `approval_request` and
-`approval_verdict` ([The approver](#the-approver)), and `web-fetch`, which GETs one URL under a
-grant ([The web fetch](#the-web-fetch)). Six more each make one kind of call there, and
-only under a grant ([The action tools](#the-action-tools)): `rollout-restart`, `create-job` and
+`approval_verdict` ([The approver](#the-approver)), `web-fetch`, which GETs one URL under a
+grant ([The web fetch](#the-web-fetch)), and `database-metadata`, which reads sizes, counts and the
+like of one database under a grant ([The database metadata](#the-database-metadata)). Six more each
+make one kind of call there, and only under a grant ([The action tools](#the-action-tools)): `rollout-restart`, `create-job` and
 `annotate`, and `scale-to-zero`, `suspend-cronjob` and `pause-sync`, whose change the gateway
 undoes later ([The undo](#the-undo)). The last two are for such a change: `undo_change` undoes it
 sooner, and `keep_change` marks it to stay
@@ -121,8 +122,8 @@ token its claim came with as the bearer (`factory-board`'s README, "A run's gate
 ## A run's request
 
 With `request_action` a run asks for an action on the cluster (homelab#4470, chunk 2 of
-homelab#4421), or for the fetch of one URL or a search on the web (homelab#4556, chunk 2 of
-homelab#4535). It calls nothing on either. A request that passes every check below gets a grant
+homelab#4421), for the metadata of one database (homelab#4710), or for the fetch of one URL or a
+search on the web (homelab#4556, chunk 2 of homelab#4535). It calls nothing on any of them. A request that passes every check below gets a grant
 ([Grants](#grants), homelab#4504, chunk 5), or waits for an approver run first
 ([The approver](#the-approver)); any other is refused and recorded on the board as
 `wanted`. Every shipped row is `never`, so today each one is refused. A run can call the tool only
@@ -131,7 +132,7 @@ and `work` do.
 
 | Field | Holds |
 |-------|-------|
-| `capability` | One of the eight below. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
+| `capability` | One of the nine below. Any other name of the board's shape (a lower-case letter, then up to 39 lower-case letters, digits, `-` or `_`), `delete` included, is refused and recorded too: that is how demand for it shows |
 | `target` | One line. For `web-fetch` and `web-search`: the URL or the query, whole, at most 2,000 characters. For any other: at most 200 characters, its parts split by `/` (below) |
 | `justification` | Why the run needs it: one line, at most 300 characters |
 | `time_limit_minutes` | From 1 to 240. For a change with an undo it is also how long the change stands, unless the run marks it to stay |
@@ -149,6 +150,7 @@ the board then does not record. The run's error says which of these it broke, so
 | `scale-to-zero` | `<namespace>/<deployment or statefulset>/<name>` |
 | `suspend-cronjob` | `<namespace>/<cronjob>` |
 | `pause-sync` | `argocd/<application>` |
+| `database-metadata` | `<database>`, one of `FACTORY_GATEWAY_DB_METADATA_DATABASES` |
 | `web-fetch` | One absolute `http` or `https` URL with a host and no user or password, and with no space, backslash or control character in it |
 | `web-search` | The query |
 
@@ -161,8 +163,8 @@ checks, in this order, and the first that fails is the reason the run gets:
 
 1. It has the capability.
 2. The target passes its check: for the cluster, the one that an item's action passes
-   ([The rules](#the-rules)), and for the web, the one in the table above. A protected namespace
-   is refused here, whatever the policy table says; an Application's refresh and its sync pause,
+   ([The rules](#the-rules)), and for the web and a database, the one in the table above. A
+   protected namespace is refused here, whatever the policy table says; an Application's refresh and its sync pause,
    both in `argocd` only, are the exceptions.
 3. The policy table allows it, for as long as it asks. Where the row says `approver`, the request
    is now pending, and 4 comes once an approver has approved it.
@@ -214,8 +216,9 @@ rollout-restart = { decision = "auto", max_minutes = 30, arguments = { namespace
 - `arguments` is optional. It lists, by an argument's name, the only values it may have. The
   names are the parts of the capability's target: `namespace`, `resource` and `name` for
   `rollout-restart` and `scale-to-zero`; `namespace`, `cronjob` and, for `create-job` only,
-  `job`; `namespace`, `application` and, for `annotate` only, `hard` (`true` or `false`); `url`,
-  the whole URL, for `web-fetch`; `query` for `web-search`.
+  `job`; `namespace`, `application` and, for `annotate` only, `hard` (`true` or `false`);
+  `database` for `database-metadata`, which no row can limit to some of its readings; `url`, the
+  whole URL, for `web-fetch`; `query` for `web-search`.
 - A `web-search` row can only be `never`, since there is no search provider yet. Any other is
   refused when the table is loaded.
 - Any other decision, capability, key or argument is refused when the table is loaded. The gateway loads it before it reads its
@@ -305,7 +308,7 @@ be read, or when Prometheus has no one number for it.
 | `rollout-restart`, `scale-to-zero` | `replicas_wanted` and `replicas_available` of the workload, and the namespace's two |
 | `create-job`, `suspend-cronjob` | `cronjob_suspended` (1 or 0), `cronjob_jobs_running` and `cronjob_seconds_since_last_success`, and the namespace's two |
 | `annotate`, `pause-sync` | `application_synced`, `application_healthy` and `application_autosync` (1 or 0) |
-| `web-fetch` | None |
+| `database-metadata`, `web-fetch` | None |
 
 The namespace's two are `namespace_alerts_firing` and `namespace_container_restarts_last_hour`.
 
@@ -337,7 +340,7 @@ revoke it (`factory-board`'s README, "What the gateway granted").
 | `justification` | The run's own |
 | `granted_by` | The policy row, `policy <stage>.<capability>`, or the approver run, `approver <run>` |
 | `granted_at`, `minutes`, `expires` | When it was made, the time the run asked for, and when that is over, in whole seconds rounded down |
-| `before`, `undo` | What was there before a change that has an undo, whole, and the same as one line for the board. `null` until the change is made, and always for the other three capabilities |
+| `before`, `undo` | What was there before a change that has an undo, whole, and the same as one line for the board. `null` until the change is made, and always for a capability that has none |
 | `due`, `outcome`, `told` | Why the change is to be undone, `kept` once it is to stay or `undone` once it is undone, and how much of that the board has |
 | `recorded`, `ended`, `settled` | Whether the board has it, why it ended, and whether the board took the end or refused the grant |
 
@@ -468,8 +471,9 @@ restart:
 - `grants/<id>.json` holds one grant each. It is replaced whole, and none is deleted. One that
   can't be read at the start is logged and not honoured.
 - `requests/<id>.json` holds one request that waits, or waited, for an approver, in the same way.
-- `events.jsonl` holds a line per request, per action call, per web fetch, per undo, per call of
-  `undo_change` or `keep_change` and per step of an approval: the event as it is logged, and its time under `at`.
+- `events.jsonl` holds a line per request, per action call, per web fetch, per database metadata
+  call, per undo, per call of `undo_change` or `keep_change` and per step of an approval: the event
+  as it is logged, and its time under `at`.
 
 A grant the store does not take is not made. A token is never written there. If the store is
 lost, no run has a grant or a pending request any more, and the gateway undoes none of the changes that stood: the
@@ -593,6 +597,70 @@ It is never of the kind `action` or `run`, which homelab reads as actions on the
 not hold the URL: the `request_action` event of the grant does. The page's text, a redirect's URL
 and the justification are never logged. The other fields are as in an `action` event.
 
+## The database metadata
+
+`database-metadata` reads metadata of one Postgres database (homelab#4710, chunk 6 of homelab#4533;
+`factory_gateway/database.py`), and no row of a table and no query text. Every shipped row for it is
+`never`, so no run has a grant for it yet.
+
+| Argument | |
+|----------|-|
+| `database` | One of `FACTORY_GATEWAY_DB_METADATA_DATABASES`. It is the grant's whole target, so one grant covers every reading of that database |
+| `reading` | One of the seven below |
+| `min_seconds` | For `long_transactions` only: how long a transaction has been open at least, from 0 to 86400, default 60 |
+
+Each reading is a function of the same name in the database's `db_metadata` schema. homelab's
+`kubernetes/postgres/files/db-metadata-functions.sql` makes them, and what they show is decided
+there.
+
+| Reading | Returns |
+|---------|---------|
+| `database_sizes` | Every database of the server: `database_name`, `total_bytes` |
+| `table_sizes` | `schema_name`, `table_name`, `total_bytes`, and what that is made of: `table_bytes` and `index_bytes` |
+| `table_row_counts` | `schema_name`, `table_name` and two estimates: `live_rows`, which starts at 0 again after a crash or a restore, and `planner_rows`, the last vacuum's or analyze's, or `null` |
+| `table_bloat` | `schema_name`, `table_name`, `live_rows`, `dead_rows` (not vacuumed away yet), `dead_fraction` (their part of both), `last_vacuum`, `last_analyze` |
+| `relation_locks` | The locks on the database's tables and indexes: `schema_name`, `relation_name`, `lock_mode`, `granted`, `lock_count` |
+| `replication_lag` | Each connected standby: `standby_name`, `state`, `sync_state`, `replay_lag_bytes`, `replay_lag_seconds`. No row without one |
+| `long_transactions` | Clients' open transactions in every database of the server, the oldest first: `pid`, `database_name`, `role_name`, `state`, `transaction_seconds`, `state_seconds` (how long the session has been in its state) |
+
+**A call is checked as an action tool's is**: the run's claim, which is no approver run's, the
+arguments, the run's grant for `database-metadata` on that database, and the policy table asked
+again. A call that fails opens no connection. The protected namespaces don't apply, since this is a
+database connection and not a write through the API.
+
+**What it sends** is one select of the reading's function, by the names of its columns, on a
+connection of its own. The statements are fixed. A run's text is in none, and `min_seconds` goes as
+a parameter. The login may only execute the functions, so the database refuses anything else too.
+The connection is encrypted, and the server's certificate is not verified (as `sslmode=require`).
+
+**Its limits**: 5 seconds to connect and 15 to read, which the server also has for the statement.
+At most two calls read at a time. Another waits for its turn, and its grant is checked after that.
+
+**The answer:**
+
+```json
+{"grant": "8796a5b4c3d2e1f0", "outcome": "succeeded", "database": "widgets",
+ "reading": "database_sizes", "rows": [{"database_name": "widgets", "total_bytes": 4096}]}
+```
+
+An error that starts with `refused` opened no connection. One that starts with `failed` says whether
+the connection or the reading failed, and the kind: a time limit, the server's error code (SQLSTATE)
+or the client's error type. It never has the server's message. The gateway goes on, and logs the
+same in a `[GATEWAY]` line.
+
+**The event.** One JSON line per call, granted or refused, and the same in the store:
+
+```json
+{"event": "database_metadata", "call": "0f1e2d3c4b5a6978", "run": "20261222-work-01",
+ "stage": "work", "item": "abcdefgh", "grant": "8796a5b4c3d2e1f0",
+ "granted_by": "policy work.database-metadata", "database": "widgets",
+ "reading": "database_sizes", "rows": 1, "outcome": "succeeded"}
+```
+
+`rows` is how many came back, or `null` when none was read. The rows themselves are never logged.
+`database` and `reading` are `null` when they failed their check. The other fields are as in an
+`action` event.
+
 ## The run event
 
 One JSON line per run on stdout, for Loki. homelab's `cluster-actions.log` appender on pilot
@@ -633,6 +701,9 @@ On `:9090/metrics`:
 | `FACTORY_GATEWAY_BOARD_TOKEN` | The raw `process:gateway` token; the board holds its SHA-256 (`FACTORY_BOARD_GATEWAY_TOKEN_SHA256`) |
 | `FACTORY_GATEWAY_STORE_DIR` | Where the grants and the events are kept ([The store](#the-store)): the absolute path of a directory the gateway can write to |
 | `FACTORY_GATEWAY_PROMETHEUS_URL` | Where the metric values an approver sees are read ([What the approver sees](#what-the-approver-sees)): Prometheus's `http` or `https` address, without a path |
+| `FACTORY_GATEWAY_DB_METADATA_HOST`, `_PORT` | The Postgres server whose [database metadata](#the-database-metadata) a run may read. The gateway connects for a call only |
+| `FACTORY_GATEWAY_DB_METADATA_DATABASES` | The databases that have the functions, with a comma between them |
+| `FACTORY_GATEWAY_DB_METADATA_USER`, `_PASSWORD` | The login that may execute the functions and nothing else (`db_metadata_reader`) |
 | `FACTORY_GATEWAY_POLL_SECONDS` | Default 5, from 1 to 300 |
 | `FACTORY_GATEWAY_METRICS_PORT` | Default 9090 |
 | `FACTORY_GATEWAY_MCP_PORT` | The runs' MCP, default 8000 |

@@ -27,7 +27,7 @@ from factory_gateway.server import build_server
 from factory_gateway.store import Grant, Store, StoreError
 from tests.test_identity import CLAIMED, ENDED, TOKEN, FakeBoard
 from tests.test_kube import CRONJOB
-from tests.test_server import AUTO, NO_WEB, RUN, WHY
+from tests.test_server import AUTO, NO_DATABASE, NO_WEB, RUN, WHY
 
 NOW = datetime(2026, 12, 22, 10, 0, 0, 700_000, tzinfo=UTC)
 OTHER_TOKEN = "gateway-token-of-another-run-0123456789abcd"
@@ -87,6 +87,7 @@ class World:
         self.queries: list[str] = []
         self.metrics_answer: httpx.Response | Exception = sample("3")
         self.fetcher = NO_WEB
+        self.databases = NO_DATABASE
         self.start()
 
     def start(self, policy: Policy = AUTO) -> None:
@@ -114,6 +115,7 @@ class World:
             self.approvals,
             kube,
             self.fetcher,
+            self.databases,
             bearer=lambda: self.token,
         )
 

@@ -71,10 +71,17 @@ VERBS = ("rollout restart", "create job", "annotate")
 WEB_FETCH, WEB_SEARCH = "web-fetch", "web-search"
 WEB_CAPABILITIES = (WEB_FETCH, WEB_SEARCH)
 
+# What a run may read about a database (homelab#4710): sizes, counts and the like, and no row of it.
+# database.py reads. A grant is for one database, whichever of the readings a call then asks for.
+DATABASE_METADATA = "database-metadata"
+# The databases' names, as the settings may list them and a request may name one.
+DATABASE_NAME = r"[a-z_][a-z0-9_-]{0,62}"
+Database = Annotated[str, StringConstraints(pattern=rf"^{DATABASE_NAME}$")]
+
 # What a run may ask for (homelab#4470), by the name the policy table and the board use: the
 # verb, and the arguments its target names, in order, with a "/" between them. A refresh may
 # end in "/hard". No Kubernetes name holds a "/". A web capability's target is its one argument,
-# whole, which may hold one.
+# whole, which may hold one, and `database-metadata`'s is the database.
 CAPABILITIES = {
     "rollout-restart": ("rollout restart", ("namespace", "resource", "name")),
     "create-job": ("create job", ("namespace", "cronjob", "job")),
@@ -82,6 +89,7 @@ CAPABILITIES = {
     "scale-to-zero": ("scale to zero", ("namespace", "resource", "name")),
     "suspend-cronjob": ("suspend cronjob", ("namespace", "cronjob")),
     "pause-sync": ("pause sync", ("namespace", "application")),
+    DATABASE_METADATA: ("database metadata", ("database",)),
     WEB_FETCH: ("web fetch", ("url",)),
     WEB_SEARCH: ("web search", ("query",)),
 }
@@ -185,13 +193,22 @@ class WebSearch(_Action):
     query: Query
 
 
+class DatabaseMetadata(_Action):
+    """Whether the gateway reads this database's metadata is a setting's to say (database.py)."""
+
+    verb: Literal["database metadata"]
+    database: Database
+
+
 Action = RolloutRestart | CreateJob | Annotate
 # What replaces a value that the gateway puts back later (homelab#4545). For a run only.
 Change = ScaleToZero | SuspendCronJob | PauseSync
 # What an action tool does on the cluster.
 OnCluster = Action | Change
 Web = WebFetch | WebSearch
-Requested = OnCluster | Web
+# What calls nothing on the cluster, so that no namespace is protected from it.
+OffCluster = Web | DatabaseMetadata
+Requested = OnCluster | OffCluster
 _ACTION: TypeAdapter[Action] = TypeAdapter(
     Annotated[RolloutRestart | CreateJob | Annotate, Field(discriminator="verb")]
 )
@@ -202,6 +219,7 @@ _ON_CLUSTER: TypeAdapter[OnCluster] = TypeAdapter(
     ]
 )
 _WEB: TypeAdapter[Web] = TypeAdapter(Annotated[WebFetch | WebSearch, Field(discriminator="verb")])
+_DATABASE: TypeAdapter[DatabaseMetadata] = TypeAdapter(DatabaseMetadata)
 
 
 def parse(fields: Any) -> Action:
@@ -234,7 +252,8 @@ def longest_target(capability: str) -> int:
 
 def requested(capability: str, target: str) -> Requested:
     """The action a run asks for by a capability and a target, or Refused with the reason.
-    For the cluster, the same check as an item's action, the protected namespaces included."""
+    For the cluster, the same check as an item's action, the protected namespaces included. For a
+    database, that the gateway reads it is still to be checked (`Databases.check`)."""
     if capability not in CAPABILITIES:
         *most, last = CAPABILITIES
         raise Refused(
@@ -243,6 +262,8 @@ def requested(capability: str, target: str) -> Requested:
     verb, names = CAPABILITIES[capability]
     if capability in WEB_CAPABILITIES:
         return _checked(_WEB, {"verb": verb, names[0]: target})
+    if capability == DATABASE_METADATA:
+        return _checked(_DATABASE, {"verb": verb, names[0]: target})
     parts: list[str] = target.split("/")
     action: dict[str, Any] = {"verb": verb}
     if capability == "annotate" and len(parts) == len(names) + 1 and parts[-1] == "hard":
@@ -277,7 +298,7 @@ def _checked[A: Requested](known: TypeAdapter[A], action: dict[str, Any]) -> A:
         parsed = known.validate_python(action)
     except ValidationError as error:
         raise Refused(f"the action fails the gateway's check: {first_error(error)}") from None
-    if not isinstance(parsed, Web):
+    if not isinstance(parsed, OffCluster):
         _check_namespace(parsed)
     return parsed
 

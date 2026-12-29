@@ -23,6 +23,7 @@ from prometheus_client import CollectorRegistry, Gauge
 from factory_gateway.actions import (
     Annotate,
     CreateJob,
+    DatabaseMetadata,
     PauseSync,
     Requested,
     RolloutRestart,
@@ -126,6 +127,9 @@ def queries_for(action: Requested) -> dict[str, str]:
             }
         case WebFetch() | WebSearch():
             # Their target is the requester's own text, and no metric is about it.
+            return {}
+        case DatabaseMetadata():
+            # A read, which no metric speaks for or against.
             return {}
 
 

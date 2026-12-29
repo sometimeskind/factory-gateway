@@ -21,6 +21,7 @@ import asyncio
 import logging
 import re
 import ssl
+import threading
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from dataclasses import dataclass
@@ -181,11 +182,11 @@ class Databases:
         """The rows of one reading, by column. The caller has checked the database and the grant,
         and holds one of `turns`. Raises NotRead."""
         loop = asyncio.get_running_loop()
-        connected = asyncio.Event()
+        # Set by the thread itself: what it asks of the loop may come after its own end.
+        connected = threading.Event()
         limit = asyncio.timeout(self._connect_seconds)
 
-        def is_connected() -> None:
-            connected.set()
+        def now_reading() -> None:
             # It raises once the call is over, however it ended.
             with suppress(RuntimeError):
                 limit.reschedule(loop.time() + self._read_seconds)
@@ -195,7 +196,8 @@ class Databases:
             try:
                 if limit.expired():
                     return []
-                loop.call_soon_threadsafe(is_connected)
+                connected.set()
+                loop.call_soon_threadsafe(now_reading)
                 return connection.run(reading.sql, **reading.parameters)
             finally:
                 with suppress(Exception):
@@ -215,9 +217,10 @@ class Databases:
                 kind = f"no whole answer within {seconds:g} seconds"
             else:
                 kind = type(error).__name__ if code is None else f"the server's error code {code}"
-        what = "the reading failed" if connected.is_set() else "the database could not be reached"
-        log.warning("[GATEWAY] database metadata: %s (%s)", what, kind)
-        raise NotRead(f"{what} ({kind})")
+            reached = connected.is_set()
+            what = "the reading failed" if reached else "the database could not be reached"
+            log.warning("[GATEWAY] database metadata: %s (%s)", what, kind)
+            raise NotRead(f"{what} ({kind})") from error
 
 
 def _plain(value: Any) -> Any:

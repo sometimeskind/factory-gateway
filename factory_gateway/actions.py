@@ -200,7 +200,7 @@ class DatabaseMetadata(_Action):
     database: Database
 
 
-Action =RolloutRestart | CreateJob | Annotate
+Action = RolloutRestart | CreateJob | Annotate
 # What replaces a value that the gateway puts back later (homelab#4545). For a run only.
 Change = ScaleToZero | SuspendCronJob | PauseSync
 # What an action tool does on the cluster.

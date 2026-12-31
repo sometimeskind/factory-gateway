@@ -5,13 +5,13 @@ from __future__ import annotations
 import pytest
 
 from factory_gateway.actions import CAPABILITIES, requested
-from factory_gateway.policy import PolicyError, load, shipped
+from factory_gateway.policy import PolicyError, Row, load, shipped
 
 RESTART = requested("rollout-restart", "widgets/deployment/press")
 NEVER = "the policy table never allows"
 
 
-def test_every_shipped_row_is_never() -> None:
+def test_every_shipped_row_is_never_but_the_two_of_the_drill() -> None:
     rows = shipped().rows
     # Each stage of the factory has a row for each capability, so the table says it all.
     assert set(rows) == {
@@ -28,8 +28,41 @@ def test_every_shipped_row_is_never() -> None:
     assert all(set(capabilities) == set(CAPABILITIES) for capabilities in rows.values())
     named = {"web-fetch", "web-search", "database-metadata"}
     assert all(named <= set(capabilities) for capabilities in rows.values())
-    decisions = {row.decision for capabilities in rows.values() for row in capabilities.values()}
-    assert decisions == {"never"}
+    allowing = {
+        (stage, capability): row
+        for stage, capabilities in rows.items()
+        for capability, row in capabilities.items()
+        if row.decision != "never"
+    }
+    # Temporary, for one drill (homelab#4808). After it no row is here.
+    assert allowing == {
+        ("deploy-check", "pause-sync"): Row(
+            decision="auto", max_minutes=15, arguments={"application": ["wallabag"]}
+        ),
+        ("deploy-check", "scale-to-zero"): Row(
+            decision="auto", max_minutes=15, arguments={"namespace": ["wallabag"]}
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("capability", "target", "other"),
+    [
+        ("pause-sync", "argocd/wallabag", "argocd/widgets"),
+        ("scale-to-zero", "wallabag/deployment/redis", "widgets/deployment/redis"),
+    ],
+)
+def test_the_drill_s_rows_allow_deploy_check_one_app_for_15_minutes(
+    capability: str, target: str, other: str
+) -> None:
+    table = shipped()
+    action = requested(capability, target)
+    assert table.refusal("deploy-check", capability, action, 15) is None
+    assert table.needs_approver("deploy-check", capability) is False
+    assert "at most 15 minutes" in str(table.refusal("deploy-check", capability, action, 16))
+    elsewhere = requested(capability, other)
+    assert "does not allow this" in str(table.refusal("deploy-check", capability, elsewhere, 15))
+    assert NEVER in str(table.refusal("incident", capability, action, 15))
 
 
 ROW = 'decision = "auto", max_minutes = 10'

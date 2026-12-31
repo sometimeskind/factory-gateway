@@ -1,6 +1,6 @@
 """A request that an `approver` row leaves pending (homelab#4558), end to end: a run asks, an
 approver run reads it and gives its verdict, and the asking run polls. The table is the tests'
-own, since every shipped row is `never`. Every name here is invented."""
+own, since no shipped row says `approver`. Every name here is invented."""
 
 from __future__ import annotations
 

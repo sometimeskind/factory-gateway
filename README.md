@@ -17,8 +17,8 @@ make one kind of call there, and only under a grant ([The action tools](#the-act
 undoes later ([The undo](#the-undo)). The last two are for such a change: `undo_change` undoes it
 sooner, and `keep_change` marks it to stay
 ([Undone sooner, or to stay](#undone-sooner-or-to-stay)). Every row of the shipped policy table is
-`never`, so today
-no run gets one. A run can also request `web-search`, which shows what runs want to search for:
+`never` but two temporary ones for a drill ([The policy table](#the-policy-table)), so today
+no other run gets one. A run can also request `web-search`, which shows what runs want to search for:
 it has no tool, and nothing here searches yet.
 
 ## What it runs
@@ -126,7 +126,8 @@ homelab#4421), for the metadata of one database (homelab#4710), or for the fetch
 search on the web (homelab#4556, chunk 2 of homelab#4535). It calls nothing on any of them. A request that passes every check below gets a grant
 ([Grants](#grants), homelab#4504, chunk 5), or waits for an approver run first
 ([The approver](#the-approver)); any other is refused and recorded on the board as
-`wanted`. Every shipped row is `never`, so today each one is refused. A run can call the tool only
+`wanted`. Every shipped row is `never` but the two of a drill
+([The policy table](#the-policy-table)), so today each other one is refused. A run can call the tool only
 if its role's allowlist admits it. Those of `assess`, `deploy-check`, `incident`, `plan`, `review`
 and `work` do.
 
@@ -201,7 +202,13 @@ already, the request stays refused, and the run is told that it was not recorded
 ### The policy table
 
 `factory_gateway/policy.toml` says, for each stage and capability, what a run may be granted. It
-ships in the image, so a change to it is a pull request here. Every shipped row is `never`.
+ships in the image, so a change to it is a pull request here. Every shipped row is `never` but two.
+
+**Two rows are temporary** (homelab#4808). Under `[deploy-check]`, `pause-sync` on the Application
+`wallabag` and `scale-to-zero` in the namespace `wallabag` are `auto`, for at most 15 minutes. They
+are for one drill: the deploy check of the homelab pull request that puts them live pauses that
+sync, scales one workload to 0, and sees both hold and then restored when the grants expire. After
+it both rows go back to `never`.
 
 ```toml
 [incident]

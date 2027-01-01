@@ -10,6 +10,8 @@ permissions:
   contents: read
 
 jobs:
+  # lint and test run in the image's dev stage, as the justfile's recipes do, so the Dockerfile's
+  # FROM lines are the one place that names the Python version (sometimeskind/homelab#4644).
   lint:
     name: Lint & Type Check
     runs-on: ubuntu-latest
@@ -18,22 +20,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
+      - name: Build the dev image
+        run: docker build --target dev -t factory-gateway:dev .
 
-      - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt -e .
+      # Ruff and Pyright don't say which Python they run on; pytest does.
+      - name: Python version
+        run: docker run --rm factory-gateway:dev python --version
 
       - name: Ruff lint
-        run: ruff check .
+        run: docker run --rm factory-gateway:dev ruff check --no-cache .
 
       - name: Ruff format
-        run: ruff format --check .
+        run: docker run --rm factory-gateway:dev ruff format --no-cache --check .
 
       - name: Pyright
-        run: pyright
+        run: docker run --rm factory-gateway:dev pyright
 
   test:
     name: Tests
@@ -43,16 +44,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.14"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt -r requirements-dev.txt -e .
+      - name: Build the dev image
+        run: docker build --target dev -t factory-gateway:dev .
 
       - name: Run tests
-        run: pytest
+        run: docker run --rm factory-gateway:dev python -m pytest -p no:cacheprovider
 
   build-and-check:
     name: Build, Image Check & Push
